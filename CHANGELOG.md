@@ -11,6 +11,7 @@
 
 ### Behoben
 - **QGIS 4.4**: Klick auf eine Linie oder ein Gebiet brach mit `AttributeError: … ICON_FULL_BOX` ab (Icon-Enum der Rubberbands nach `Qgis.RubberBandIconType` verschoben); veraltete Enum-Namen durch aktuelle ersetzt
+- **Gestaltung in den Details**: Knopf und Popup sind bei niedriger DPI bzw. kleiner Schrift groß genug; der Menüpfeil überdeckt den Text nicht mehr, das Popup schneidet nach dem Wechsel zwischen Linie, Punkt und Text nichts mehr ab
 
 ## [2.3.0]
 

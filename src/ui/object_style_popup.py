@@ -14,12 +14,10 @@ from qgis.PyQt.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QMenu,
     QPushButton,
     QSlider,
     QToolButton,
     QWidget,
-    QWidgetAction,
 )
 
 from ..planning.object_style import (
@@ -34,7 +32,7 @@ from ..planning.object_style import (
     ObjectStyle,
 )
 from .theme import muted_color, muted_style
-from .zone_style_popup import COLORS, color_name, swatch_icon
+from .zone_style_popup import COLORS, PopupStyleButton, color_name, swatch_icon
 
 _ICON_PX = 20
 
@@ -241,7 +239,7 @@ class _ObjectStyleEditor(QWidget):
             self.changed.emit(changes)
 
 
-class ObjectStyleButton(QToolButton):
+class ObjectStyleButton(PopupStyleButton):
     """Zeigt die Gestaltung als Vorschau und öffnet zum Ändern ein Popup.
 
     ``changed(dict)`` meldet die geänderten Angaben, ``reset`` die Rückkehr zur Darstellung nach Typ.
@@ -254,19 +252,12 @@ class ObjectStyleButton(QToolButton):
         super().__init__(parent)
         self._style = ObjectStyle("#c62828")
         self._kind = KIND_ARROW
-        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.setIconSize(QSize(_ICON_PX, _ICON_PX))
 
-        self._menu = QMenu(self)
         self._editor = _ObjectStyleEditor(self._menu)
         self._editor.changed.connect(self._apply)
         self._editor.reset_requested.connect(self._on_reset)
         self._editor.custom_color_requested.connect(self._on_custom_color)
-        action = QWidgetAction(self._menu)
-        action.setDefaultWidget(self._editor)
-        self._menu.addAction(action)
-        self.setMenu(self._menu)
+        self._init_popup(self._editor)
         self._update_face()
 
     def set_style(self, style: ObjectStyle, kind: str):

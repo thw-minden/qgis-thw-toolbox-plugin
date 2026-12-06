@@ -17,6 +17,7 @@ from qgis.PyQt.QtWidgets import (
     QMenu,
     QPushButton,
     QSlider,
+    QStyle,
     QToolButton,
     QWidget,
     QWidgetAction,
@@ -262,7 +263,61 @@ class _ZoneStyleEditor(QWidget):
             self.changed.emit(changes)
 
 
-class ZoneStyleButton(QToolButton):
+class PopupStyleButton(QToolButton):
+    """Knopf mit Vorschau, der ein Gestaltungs-Popup öffnet – passt sich und das Popup an den Inhalt an.
+
+    Unterklassen rufen ``_init_popup(editor)`` auf, nachdem der Editor mit ``self._menu`` als Eltern erzeugt ist.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setIconSize(QSize(_ICON_PX, _ICON_PX))
+        self._menu = QMenu(self)
+        self._action: QWidgetAction | None = None
+        self._editor: QWidget | None = None
+
+    def _init_popup(self, editor: QWidget) -> None:
+        self._editor = editor
+        self._action = QWidgetAction(self._menu)
+        self._action.setDefaultWidget(editor)
+        self._menu.addAction(self._action)
+        self._menu.aboutToShow.connect(self._fit_popup)
+        self.setMenu(self._menu)
+
+    def _fit_popup(self) -> None:
+        """Popup vor jedem Öffnen neu vermessen.
+
+        QMenu merkt sich die Größe seiner Einträge: nach ein-/ausgeblendeten Zeilen (Linie vs. Punkt) oder
+        geänderter Schrift bzw. DPI wäre es sonst zu klein und schnitte den Inhalt ab.
+        """
+        if self._editor is None or self._action is None:
+            return
+        layout = self._editor.layout()
+        if layout is not None:
+            layout.invalidate()
+            layout.activate()
+        self._editor.adjustSize()
+        # Eine geänderte Aktion lässt QMenu seine Einträge neu ausmessen
+        self._action.setVisible(False)
+        self._action.setVisible(True)
+
+    def _indicator_width(self) -> int:
+        # Bei InstantPopup zeichnet Qt den Menüpfeil in die Ecke, rechnet ihn aber nicht in die Größe ein –
+        # bei kleiner Schrift bzw. niedriger DPI ragt er sonst in den Text
+        return self.style().pixelMetric(QStyle.PixelMetric.PM_MenuButtonIndicator, None, self)
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        return QSize(hint.width() + self._indicator_width(), hint.height())
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return QSize(hint.width() + self._indicator_width(), hint.height())
+
+
+class ZoneStyleButton(PopupStyleButton):
     """Zeigt die Gestaltung als Vorschau und öffnet zum Ändern ein Popup.
 
     ``changed(dict)`` meldet die geänderten Angaben, ``reset`` die Rückkehr zur Darstellung nach Typ.
@@ -274,20 +329,13 @@ class ZoneStyleButton(QToolButton):
     def __init__(self, parent=None, title: str = "Gestaltung des Gebiets", reset_tooltip: str = ""):
         super().__init__(parent)
         self._style = ZoneStyle("#1565c0")
-        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.setIconSize(QSize(_ICON_PX, _ICON_PX))
         self.setToolTip("Gestaltung: Muster bzw. Schraffur, Farbe, Deckkraft und Rand")
 
-        self._menu = QMenu(self)
         self._editor = _ZoneStyleEditor(self._menu, title, reset_tooltip)
         self._editor.changed.connect(self._apply)
         self._editor.reset_requested.connect(self._on_reset)
         self._editor.custom_color_requested.connect(self._on_custom_color)
-        action = QWidgetAction(self._menu)
-        action.setDefaultWidget(self._editor)
-        self._menu.addAction(action)
-        self.setMenu(self._menu)
+        self._init_popup(self._editor)
         self._update_face()
 
     def set_style(self, style: ZoneStyle):
