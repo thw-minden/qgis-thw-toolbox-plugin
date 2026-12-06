@@ -4,6 +4,7 @@
 
 ### Hinzugefügt
 - **Einrasten an Punkten**: Beim Zeichnen von Linien und Gebieten sowie beim Ziehen ihrer Eckpunkte rastet der Eckpunkt an einem gesetzten Punkt ein (Kreis-Markierung); mit gedrückter Strg-Taste frei setzen
+- **Einsatzort im Setup-Assistenten** wird bei OpenStreetMap gesucht: Die Karte zeigt nach dem Setup diesen Ort statt ganz Deutschland, und die UTM-Zone des Orts wird mit der gewählten verglichen (bei Abweichung Warnung mit „Zone übernehmen“); mehrere Treffer zur Auswahl. Ohne Internet bricht die Suche nach 4 s ab und das Setup läuft normal durch
 
 ### Geändert
 - **Ebenen-Ansicht**: Die Gruppe „Objektplanung“ und ihre Layer werden eingeklappt angelegt
