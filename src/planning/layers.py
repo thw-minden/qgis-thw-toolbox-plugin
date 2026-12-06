@@ -583,10 +583,17 @@ class PlanningLayers(QObject):
         proj = QgsProject.instance()
         proj.addMapLayer(lyr, False)
         root = proj.layerTreeRoot()
-        group = root.findGroup(GROUP_NAME) or root.insertGroup(0, GROUP_NAME)
+        group = root.findGroup(GROUP_NAME)
+        if group is None:
+            # Neu angelegt eingeklappt wie Zusatz- und Hintergrundkarten; danach gilt, was der Nutzer aufklappt
+            group = root.insertGroup(0, GROUP_NAME)
+            group.setExpanded(False)
         # Position innerhalb der Gruppe nach _ROLE_ORDER
         index = sum(1 for r in _ROLE_ORDER[: _ROLE_ORDER.index(role)] if self.layer(r) is not None)
-        group.insertLayer(index, lyr)
+        node = group.insertLayer(index, lyr)
+        if node is not None:
+            # Legende (Typen bzw. Kategorien) des Layers eingeklappt
+            node.setExpanded(False)
 
         self._layers[role] = lyr
         self._connect(lyr)
