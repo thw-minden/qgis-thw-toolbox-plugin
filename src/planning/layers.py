@@ -249,6 +249,8 @@ _CIRCLE_EXPRESSIONS = _area_expressions(
 )
 _LINE_WIDTH_EXPR = f"coalesce({_style_get('width')}, {DEFAULT_LINE_WIDTH})"
 _ARROWS_EXPR = f"coalesce({_style_get('arrows')}, '{ARROWS_END}')"
+# Ältere Gestaltungen ohne Linienart: durchgezogen
+_LINE_STYLE_EXPR = f"coalesce({_style_get('line_style')}, 'solid')"
 # Wie object_style.arrow_size_for: gewählte Größe oder automatisch nach der Linienbreite
 _ARROW_SIZE_EXPR = (
     f"if(coalesce({_style_get('arrow_size')}, 0) > 0, {_style_get('arrow_size')}, max(3, {_LINE_WIDTH_EXPR} * 4))"
@@ -263,7 +265,7 @@ def _arrow_trim_expr(modes) -> str:
 
 # Stand der Darstellung von Gebieten, Linien und Punkten; ältere Layer werden beim Öffnen einmal neu aufgebaut
 _STYLE_VERSION_PROPERTY = "thw_toolbox/objektplanung_darstellung"
-_STYLE_VERSION = 7  # 7: Kategorie „Weitere Objekte“ mit schlichtem Symbol
+_STYLE_VERSION = 8  # 8: Linienart der Linien (durchgezogen, gestrichelt, gepunktet)
 # Ob die Darstellung die Maß-Ebenen enthält (nur, solange ein Objekt seine Maße zeigt)
 _DIMENSIONS_PROPERTY = "thw_toolbox/objektplanung_masse"
 _VERSIONED_ROLES = (ROLE_ZONES, ROLE_ARROWS, ROLE_POINTS)
@@ -1344,7 +1346,8 @@ def _type_color_expr(types, default: str) -> str:
 
 
 def _arrow_symbol(color: str, dimensions: bool = False) -> QgsLineSymbol:
-    """Pfeil bzw. Linie in der Typfarbe; die Gestaltung (Feld ``gestaltung``) überschreibt Farbe, Breite und Spitzen.
+    """Pfeil bzw. Linie in der Typfarbe; die Gestaltung (Feld ``gestaltung``) überschreibt Farbe, Breite, Linienart
+    und Spitzen.
 
     Die Spitze ist ein Dreieck, dessen Spitze genau auf dem letzten (bzw. ersten) Punkt sitzt
     und das mit dem Abschnitt dreht. Ohne eigene Gestaltung: Spitze am Ende, wie bisher.
@@ -1364,6 +1367,7 @@ def _arrow_symbol(color: str, dimensions: bool = False) -> QgsLineSymbol:
     for prop, expression in (
         (QgsSymbolLayer.Property.StrokeColor, _OBJECT_COLOR_EXPR),
         (QgsSymbolLayer.Property.StrokeWidth, _LINE_WIDTH_EXPR),
+        (QgsSymbolLayer.Property.StrokeStyle, _LINE_STYLE_EXPR),
         (QgsSymbolLayer.Property.TrimEnd, _arrow_trim_expr((ARROWS_END, ARROWS_BOTH))),
         (QgsSymbolLayer.Property.TrimStart, _arrow_trim_expr((ARROWS_START, ARROWS_BOTH))),
     ):

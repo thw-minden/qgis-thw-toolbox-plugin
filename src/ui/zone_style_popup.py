@@ -58,7 +58,7 @@ _BRUSHES = {
     "punkte": Qt.BrushStyle.Dense6Pattern,
     PATTERN_NONE: Qt.BrushStyle.NoBrush,
 }
-_PEN_STYLES = {"solid": Qt.PenStyle.SolidLine, "dash": Qt.PenStyle.DashLine, "dot": Qt.PenStyle.DotLine}
+PEN_STYLES = {"solid": Qt.PenStyle.SolidLine, "dash": Qt.PenStyle.DashLine, "dot": Qt.PenStyle.DotLine}
 
 
 def zone_style_icon(style: ZoneStyle, px: int = _ICON_PX) -> QIcon:
@@ -73,7 +73,7 @@ def zone_style_icon(style: ZoneStyle, px: int = _ICON_PX) -> QIcon:
     fill.setAlphaF(max(style.opacity, 0.35) if style.pattern == "voll" else 1.0)
     painter.setBrush(QBrush(fill, _BRUSHES.get(style.pattern, Qt.BrushStyle.SolidPattern)))
     if style.stroke:
-        painter.setPen(QPen(QColor(style.stroke), 1.6, _PEN_STYLES.get(style.stroke_style, Qt.PenStyle.SolidLine)))
+        painter.setPen(QPen(QColor(style.stroke), 1.6, PEN_STYLES.get(style.stroke_style, Qt.PenStyle.SolidLine)))
     else:
         painter.setPen(QPen(QColor(muted_color()), 1, Qt.PenStyle.DotLine))
     painter.drawRect(rect)
@@ -96,11 +96,11 @@ def swatch_icon(color: str, px: int = _ICON_PX) -> QIcon:
     return QIcon(pixmap)
 
 
-def _line_icon(stroke_style: str, px: int = _ICON_PX) -> QIcon:
+def line_icon(stroke_style: str, px: int = _ICON_PX) -> QIcon:
     pixmap = QPixmap(px, px)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
-    painter.setPen(QPen(QColor(muted_color()).lighter(160), 2, _PEN_STYLES[stroke_style]))
+    painter.setPen(QPen(QColor(muted_color()).lighter(160), 2, PEN_STYLES[stroke_style]))
     painter.drawLine(2, px // 2, px - 2, px // 2)
     painter.end()
     return QIcon(pixmap)
@@ -192,7 +192,7 @@ class _ZoneStyleEditor(QWidget):
         line_row.addWidget(self._width)
         self._line_styles = QButtonGroup(self)
         for key, name in STROKE_STYLES.items():
-            button = _tool_button(_line_icon(key), name)
+            button = _tool_button(line_icon(key), name)
             button.setProperty("value", key)
             button.clicked.connect(lambda _c=False, k=key: self._emit(stroke_style=k))
             self._line_styles.addButton(button)
