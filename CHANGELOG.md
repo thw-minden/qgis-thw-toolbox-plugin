@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.3.1]
+
+### Hinzugefügt
+- **Einrasten an Punkten**: Beim Zeichnen von Linien und Gebieten sowie beim Ziehen ihrer Eckpunkte rastet der Eckpunkt an einem gesetzten Punkt ein (Kreis-Markierung); mit gedrückter Strg-Taste frei setzen
+
+### Behoben
+- **QGIS 4.4**: Klick auf eine Linie oder ein Gebiet brach mit `AttributeError: … ICON_FULL_BOX` ab (Icon-Enum der Rubberbands nach `Qgis.RubberBandIconType` verschoben); veraltete Enum-Namen durch aktuelle ersetzt
+
 ## [2.3.0]
 
 ### Hinzugefügt

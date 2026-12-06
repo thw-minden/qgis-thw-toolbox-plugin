@@ -55,6 +55,8 @@ _GUIDE_LINE = QColor(233, 30, 99)
 # Fangradius für Verteiler / Leitungsenden, Auswahl und Hilfslinien (Pixel)
 _SNAP_PX = 12
 _ALIGN_PX = 8
+# Tooltip-Zusatz, wenn ein Eckpunkt auf einem gesetzten Punkt einrastet
+_SNAP_HINT = "\nRastet am Punkt ein · Strg: frei setzen"
 _ROTATE_STEP_DEG = 15
 _FINE_ROTATE_STEP_DEG = 5
 # Mausweg, ab dem ein Klick auf ein Objekt als Ziehen gilt (Pixel)
@@ -156,6 +158,7 @@ class _PlanningTool(QgsMapTool):
         self.canvas = canvas
         self.controller = controller
         self._bands: list[QgsRubberBand] = []
+        self._point_marker: QgsVertexMarker | None = None
         self.setCursor(QCursor(Qt.CursorShape.CrossCursor))
 
     def _new_band(self, *args, **kwargs) -> QgsRubberBand:
@@ -180,6 +183,29 @@ class _PlanningTool(QgsMapTool):
     def _pixel_tolerance(self) -> float:
         return _SNAP_PX * self.canvas.mapUnitsPerPixel()
 
+    def _shape_snapped(self, event) -> tuple[QgsPointXY, bool]:
+        """Canvas-Koordinate des Cursors – liegt ein gesetzter Punkt im Fangradius, rastet sie dort ein (Strg: frei)."""
+        point = QgsPointXY(event.mapPoint())
+        target = None
+        if not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            target = self.controller.shape_snap_target(point, self._pixel_tolerance())
+        self._show_point_snap(target)
+        return (target, True) if target is not None else (point, False)
+
+    def _show_point_snap(self, point: QgsPointXY | None):
+        if point is None:
+            if self._point_marker is not None:
+                self._point_marker.hide()
+            return
+        if self._point_marker is None:
+            self._point_marker = QgsVertexMarker(self.canvas)
+            self._point_marker.setIconType(QgsVertexMarker.IconType.ICON_CIRCLE)
+            self._point_marker.setColor(QColor(13, 153, 255))
+            self._point_marker.setIconSize(16)
+            self._point_marker.setPenWidth(2)
+        self._point_marker.setCenter(point)
+        self._point_marker.show()
+
     def _pixels_in_m(self, frame: MetricFrame, map_point: QgsPointXY, pixels: float) -> float:
         """Wie viele Meter ``pixels`` Bildschirmpixel an ``map_point`` entsprechen."""
         canvas_frame = MetricFrame(self.canvas.mapSettings().destinationCrs(), map_point)
@@ -189,6 +215,12 @@ class _PlanningTool(QgsMapTool):
 
     def deactivate(self):
         self._dispose_bands()
+        if self._point_marker is not None:
+            try:
+                self.canvas.scene().removeItem(self._point_marker)
+            except RuntimeError:
+                pass
+            self._point_marker = None
         QToolTip.hideText()
         super().deactivate()
         self.controller.on_tool_deactivated(self)
@@ -689,12 +721,13 @@ class _DrawTool(_PlanningTool):
         return QgsGeometry.fromPolygonXY([pts + [pts[0]]])
 
     def canvasMoveEvent(self, event):
+        cursor, snapped = self._shape_snapped(event)
         if not self._points:
-            self._tooltip(event, self.hint)
+            self._tooltip(event, self.hint + (_SNAP_HINT if snapped else ""))
             return
-        geom = self._geometry(event.mapPoint())
+        geom = self._geometry(cursor)
         self._band.setToGeometry(geom, None)
-        self._tooltip(event, self._measure_text(QgsPointXY(event.mapPoint())))
+        self._tooltip(event, self._measure_text(cursor) + (_SNAP_HINT if snapped else ""))
 
     def _measure_text(self, cursor: QgsPointXY) -> str:
         """Segment bis zum Mauszeiger, dazu Gesamtlänge (Linie) bzw. Umfang und Fläche – in echten Metern."""
@@ -721,7 +754,7 @@ class _DrawTool(_PlanningTool):
             self._finish()
             return
         if event.button() == Qt.MouseButton.LeftButton:
-            self._points.append(QgsPointXY(event.mapPoint()))
+            self._points.append(self._shape_snapped(event)[0])
 
     def canvasDoubleClickEvent(self, event):
         self._finish()
@@ -740,6 +773,7 @@ class _DrawTool(_PlanningTool):
         if event.key() == Qt.Key.Key_Escape and self._points:
             self._points = []
             self._band.reset(_polygon_type())
+            self._show_point_snap(None)
             event.accept()
             return
         super().keyPressEvent(event)
@@ -752,6 +786,7 @@ class _DrawTool(_PlanningTool):
                 pts.append(p)
         self._points = []
         self._band.reset(_polygon_type())
+        self._show_point_snap(None)
         if len(pts) < (3 if self.polygon else 2):
             return
         if self.polygon:
@@ -1014,12 +1049,13 @@ class VertexTool(_PlanningTool):
         if self.labels is not None and self.labels.move(event):
             return
         if self._drag is not None:
-            self._points[self._drag] = QgsPointXY(event.mapPoint())
+            point, snapped = self._shape_snapped(event)
+            self._points[self._drag] = point
             self._moved = True
             self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
             self._redraw()
             # Wohin der Punkt gerade fällt, als UTMREF
-            self._tooltip(event, _utmref_at(self.canvas, QgsPointXY(event.mapPoint())))
+            self._tooltip(event, _utmref_at(self.canvas, point) + (_SNAP_HINT if snapped else ""))
             return
         hit = self._hit(QPoint(event.pos()))
         dim_hit = self.dims.hit(QPointF(event.pos())) if hit is None and self.dims is not None else None
@@ -1058,6 +1094,7 @@ class VertexTool(_PlanningTool):
             return
         if self._drag is not None:
             self._drag = None
+            self._show_point_snap(None)
             self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
             if self._moved:
                 self._commit()
