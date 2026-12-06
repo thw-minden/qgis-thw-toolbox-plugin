@@ -115,6 +115,14 @@ def _line_type():
     return Qgis.GeometryType.Line
 
 
+def _rb_icon(new: str, old: str):
+    """Rubber-band-Icontyp: ab QGIS 4.4 Qgis.RubberBandIconType (neue Namen), davor QgsRubberBand.IconType.ICON_*."""
+    enum = getattr(Qgis, "RubberBandIconType", None)
+    if enum is not None:
+        return getattr(enum, new)
+    return getattr(QgsRubberBand.IconType, old)
+
+
 def _band(canvas, geom_type, fill=None, line=None, width=2, dashed=False) -> QgsRubberBand:
     band = QgsRubberBand(canvas, geom_type)
     if fill is not None:
@@ -497,7 +505,7 @@ class CableTool(_PlanningTool):
         self._line = self._new_band(_line_type(), None, QColor(239, 108, 0), 3)
         self._reach = self._new_band(_polygon_type(), QColor(0, 0, 0, 0), _HINT_LINE, 1, dashed=True)
         self._couplings = self._new_band(Qgis.GeometryType.Point, QColor(255, 255, 255), QColor(33, 33, 33), 2)
-        self._couplings.setIcon(QgsRubberBand.IconType.ICON_FULL_DIAMOND)
+        self._couplings.setIcon(_rb_icon("DiamondFilled", "ICON_FULL_DIAMOND"))
         self._couplings.setIconSize(11)
         self._snap_marker = QgsVertexMarker(canvas)
         self._snap_marker.setIconType(QgsVertexMarker.IconType.ICON_CIRCLE)
@@ -820,13 +828,13 @@ class VertexTool(_PlanningTool):
         white = QColor(255, 255, 255)
         self._shape = self._new_band(_polygon_type() if self.polygon else _line_type(), QColor(13, 153, 255, 35), blue)
         self._mids = self._new_band(Qgis.GeometryType.Point, white, blue, 2)
-        self._mids.setIcon(QgsRubberBand.IconType.ICON_CIRCLE)
+        self._mids.setIcon(_rb_icon("Circle", "ICON_CIRCLE"))
         self._mids.setIconSize(8)
         self._corners = self._new_band(Qgis.GeometryType.Point, white, blue, 2)
-        self._corners.setIcon(QgsRubberBand.IconType.ICON_FULL_BOX)
+        self._corners.setIcon(_rb_icon("BoxFilled", "ICON_FULL_BOX"))
         self._corners.setIconSize(10)
         self._current = self._new_band(Qgis.GeometryType.Point, blue, blue, 2)
-        self._current.setIcon(QgsRubberBand.IconType.ICON_FULL_BOX)
+        self._current.setIcon(_rb_icon("BoxFilled", "ICON_FULL_BOX"))
         self._current.setIconSize(12)
         self._points: list[QgsPointXY] = []  # Canvas-CRS, Fläche ohne den schließenden Punkt
         self._active: int | None = None  # zuletzt angefasster Eckpunkt (Entf löscht ihn)
