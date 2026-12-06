@@ -12,6 +12,7 @@
 - **Ebenen-Ansicht**: Die Gruppe „Objektplanung“ und ihre Layer werden eingeklappt angelegt
 
 ### Behoben
+- **Beschriftung von Linien und Gebieten im Druck**: Sie fehlte in Druckvorlagen im Maßstab 1 : 50 000 (bisher nur bis zu diesem Maßstab gezeigt); jetzt wie bei Punkten in jedem Maßstab. Bestehende Projekte werden beim Öffnen umgestellt, eigene Maßstabsgrenzen bleiben
 - **QGIS 4.4**: Klick auf eine Linie oder ein Gebiet brach mit `AttributeError: … ICON_FULL_BOX` ab (Icon-Enum der Rubberbands nach `Qgis.RubberBandIconType` verschoben); veraltete Enum-Namen durch aktuelle ersetzt
 - **Gestaltung in den Details**: Knopf und Popup sind bei niedriger DPI bzw. kleiner Schrift groß genug; der Menüpfeil überdeckt den Text nicht mehr, das Popup schneidet nach dem Wechsel zwischen Linie, Punkt und Text nichts mehr ab
 

@@ -843,13 +843,14 @@ class PlanningLayers(QObject):
             _set_labels(lyr, 'coalesce(nullif("bezeichnung", \'\'), "typ")')
         elif role == ROLE_ZONES:
             self._set_renderer(lyr, role, self._legend_entries(lyr, role), _dimensions_used(lyr))
-            # Gebiete sind groß – ihre Namen sollen auch in der Übersicht lesbar sein.
+            # Die Bezeichnung gehört zum Gebiet: immer zeigen, auch weit herausgezoomt und im Druck.
             # Nur eine eigene Bezeichnung: der Typ („Gebiet rot (gefüllt)“) steckt schon in der Darstellung
             # (außer bei den früheren Typen, siehe _ZONE_LABEL_EXPR)
-            _set_labels(lyr, _ZONE_LABEL_EXPR, polygon=True, min_scale=50000)
+            _set_labels(lyr, _ZONE_LABEL_EXPR, polygon=True, min_scale=0)
         elif role == ROLE_ARROWS:
             self._set_renderer(lyr, role, self._legend_entries(lyr, role), _dimensions_used(lyr))
-            _set_labels(lyr, "nullif(\"bezeichnung\", '')", line=True, min_scale=50000)
+            # Die Bezeichnung gehört zur Linie: immer zeigen, wie bei den Punkten
+            _set_labels(lyr, "nullif(\"bezeichnung\", '')", line=True, min_scale=0)
         elif role == ROLE_POINTS:
             self._set_renderer(lyr, role, self._legend_entries(lyr, role), _dimensions_used(lyr))
             # Die Beschreibung gehört zum Punkt: immer zeigen, auch weit herausgezoomt
@@ -881,6 +882,8 @@ class PlanningLayers(QObject):
             _ensure_field(lyr, MEASURE_FIELD) and _ensure_field(lyr, DIMENSION_ADJUST_FIELD, _T_STRING)
         ):
             return
+        if role in (ROLE_ZONES, ROLE_ARROWS):
+            _remove_legacy_label_scale_limit(lyr)
         if role == ROLE_ZONES:
             _replace_label_expression(lyr, _LEGACY_ZONE_LABEL_EXPR, _ZONE_LABEL_EXPR)
             # Zwischenstand vor 2.3.0: nur die Bezeichnung, auch bei den früheren Typen
@@ -1307,6 +1310,24 @@ def _replace_label_expression(lyr: QgsVectorLayer, old: str, new: str, prefix: b
     if not matches or settings.fieldName == new:
         return
     settings.fieldName = new
+    lyr.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+
+
+# Bis 2.3.0 zeigten Gebiete und Linien ihre Beschriftung nur bis 1 : 50 000 – im Druck in genau diesem
+# Maßstab fehlte sie dann (der Maßstab der Druckkarte liegt durch Rundung knapp darüber)
+_LEGACY_LABEL_MIN_SCALE = 50000
+
+
+def _remove_legacy_label_scale_limit(lyr: QgsVectorLayer) -> None:
+    """Beschriftung einer früheren Version in jedem Maßstab zeigen; eigene Maßstabsgrenzen im Projekt bleiben."""
+    labeling = lyr.labeling()
+    if not isinstance(labeling, QgsVectorLayerSimpleLabeling):
+        return
+    settings = labeling.settings()
+    if not (settings.scaleVisibility and settings.minimumScale == _LEGACY_LABEL_MIN_SCALE):
+        return
+    settings.scaleVisibility = False
+    settings.displayAll = True
     lyr.setLabeling(QgsVectorLayerSimpleLabeling(settings))
 
 
