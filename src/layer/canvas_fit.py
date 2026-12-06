@@ -1,8 +1,8 @@
 """Neue Zeichen ans Kartenfenster anpassen: beim Reinziehen nicht riesig, winzige Zeichen heranzoomen."""
 
-from qgis.core import QgsPointXY, QgsRenderContext, QgsUnitTypes
+from qgis.core import Qgis, QgsPointXY, QgsRenderContext
 
-_MM = QgsUnitTypes.RenderUnit.RenderMillimeters
+_MM = Qgis.RenderUnit.Millimeters
 # Neue Zeichen höchstens so breit wie dieser Anteil des Kartenfensters …
 MAX_SHARE = 0.5
 # … in einem sehr kleinen Kartenfenster aber bis zu dieser Breite auf dem Bildschirm (mm)

@@ -67,7 +67,8 @@ def add_utm_grid_to_map(map_item: QgsLayoutItemMap) -> tuple[int, str]:
     grid.setIntervalY(interval)
     grid.setOffsetX(0)
     grid.setOffsetY(0)
-    grid.setStyle(QgsLayoutItemMapGrid.GridStyle.Solid)
+    # Qgis.MapGridStyle gibt es erst ab QGIS 4.0; in 3.44 nur QgsLayoutItemMapGrid.GridStyle
+    grid.setStyle(Qgis.MapGridStyle.Lines if hasattr(Qgis, "MapGridStyle") else QgsLayoutItemMapGrid.GridStyle.Solid)
 
     # Anmerkungen (Labels) aktivieren + außerhalb des Rahmens platzieren
     grid.setAnnotationEnabled(True)

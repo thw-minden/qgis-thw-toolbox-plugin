@@ -26,11 +26,9 @@ from qgis.core import (
     QgsLegendStyle,
     QgsMapLayer,
     QgsMapLayerLegendUtils,
-    QgsMarkerSymbolLayer,
     QgsPrintLayout,
     QgsProject,
     QgsSymbolLegendNode,
-    QgsUnitTypes,
     QgsVectorLayer,
 )
 from qgis.PyQt.QtCore import QPointF, Qt
@@ -401,10 +399,10 @@ def _legend_symbol(symbol, size_mm: float):
             # Hintergrund im selben Verhältnis zum Zeichen wie auf der Karte
             scale = symbol_layer.size() / svg_size if svg_size > 0 else DEFAULT_SCALE
         symbol_layer.setSize(size_mm * scale)
-        symbol_layer.setSizeUnit(QgsUnitTypes.RenderUnit.RenderMillimeters)
+        symbol_layer.setSizeUnit(Qgis.RenderUnit.Millimeters)
         symbol_layer.setAngle(0)
         # Ursprungspunkt (z. B. Fußpunkt) würde das Zeichen aus dem Legendenfeld schieben
-        symbol_layer.setHorizontalAnchorPoint(QgsMarkerSymbolLayer.HorizontalAnchorPoint.HCenter)
-        symbol_layer.setVerticalAnchorPoint(QgsMarkerSymbolLayer.VerticalAnchorPoint.VCenter)
+        symbol_layer.setHorizontalAnchorPoint(Qgis.HorizontalAnchorPoint.Center)
+        symbol_layer.setVerticalAnchorPoint(Qgis.VerticalAnchorPoint.Center)
         symbol_layer.setOffset(QPointF())
     return sym
