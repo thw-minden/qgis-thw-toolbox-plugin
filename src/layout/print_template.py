@@ -42,10 +42,13 @@ from qgis.core import (
     QgsLayoutItemLegend,
     QgsLayoutItemMap,
     QgsLayoutItemPicture,
+    QgsLayoutItemScaleBar,
+    QgsLayoutObject,
     QgsLayoutPoint,
     QgsLayoutSize,
     QgsPrintLayout,
     QgsProject,
+    QgsProperty,
     QgsReadWriteContext,
     QgsRectangle,
     QgsSettings,
@@ -111,13 +114,46 @@ EINHEIT_ZEICHEN = {
     "zugtrupp": ("Zugtrupp", "Taktisches_Zeichen-Zugtrupp.svg"),
 }
 
+# Kilometergitter der THW-Vorlagen: beschriftet jede Linie (100 m: nur die Ziffer, volle km: die km-Zahl).
+# Feste 100 m wären bei kleinem Maßstab eine Zahl je Millimeter – die Maschenweite folgt daher dem Maßstab
+# (100 m bis 1 : 25 000, 1 km ab 1 : 50 000 bis 1 : 150 000, darüber 10 km); als Ausdruck, damit sie
+# auch später passt, wenn der Maßstab im Layout geändert wird
+_THW_KM_GRID = "1km"
+_THW_KM_GRID_INTERVAL_EXPR = "if(@map_scale <= 37500, 100, if(@map_scale <= 150000, 1000, 10000))"
+
+# Beschriftung des Kilometergitters: volle km zweistellig, 100-m-Zwischenlinien nur mit ihrer Ziffer. Die
+# 100-km-Stellen (früher hochgestellt, „⁴97“) entfallen: Sie stehen schon im MGRS-Planquadrat (z. B. „MV“) und
+# machten die Beschriftung bei kleinem Maßstab (jede Linie ein voller km) so breit, dass sie ineinander und
+# über den Kartenrand lief
+_THW_KM_GRID_ANNOTATION_EXPR = """\
+-- volle Kilometer: zweistellige km-Zahl (die 100-km-Stelle steht im MGRS-Planquadrat)
+-- 100-m-Zwischenlinien: nur die 100-m-Ziffer
+with_variable('v', to_int(round(@grid_number)),
+with_variable('h', to_int(floor(@v/100)%10),
+  if(@h = 0,
+     lpad(to_string(to_int(floor(@v/1000)%100)), 2, '0'),
+     to_string(@h)
+  )
+))"""
+
+# MGRS-Planquadrate („MV“) der THW-Vorlagen: Zwei Gitter beschriften je eine Linie dies- und jenseits jeder
+# 100-km-Linie mit dem Planquadrat, in dem sie liegt. Fest 500 m daneben lagen die Beschriftungen bei
+# 1 : 500 000 nur 1 mm von der Linie und liefen ineinander („MNA“). Der Abstand d folgt daher dem Maßstab:
+# mindestens _MGRS_LABEL_EM Schrifthöhen auf dem Papier, gerundet auf einen Teiler von 50 km, damit die Linien
+# im Abstand 2·d (versetzt um d) genau d vor und hinter jeder 100-km-Linie liegen
+_MGRS_LABEL_GRIDS = ("MGRS top left labels", "MGRS bottom right labels")
+_MGRS_LABEL_EM = 1.5
+_MGRS_LABEL_OLD_CONDITION = "abs((@grid_number%100000)-500)<1 or abs((@grid_number%100000)-99500)<1"
+
 _STANDARD_SCALES = (500, 1000, 2500, 5000, 10000, 25000, 50000, 100000, 200000, 250000, 500000, 1000000)
 
 # Empfohlener Maßstab der Hauptkarte je Papierformat. Wie in den Vorlagen der THW-Leitung zeigt jedes
 # Format etwa denselben Ausschnitt (rund 3,3 × 2,6 km), größeres Papier also mehr Einzelheiten.
 EMPFOHLENE_MASSSTAEBE = {"A4": 15000, "A3": 10000, "A2": 7500, "A1": 5000, "A0": 3500}
 # Zur Auswahl im Druckvorlagen-Dialog, zusätzlich zu den empfohlenen
-MASSSTAB_VORSCHLAEGE = tuple(sorted({1000, 2500, 5000, 10000, 25000, 50000, 100000, *EMPFOHLENE_MASSSTAEBE.values()}))
+MASSSTAB_VORSCHLAEGE = tuple(
+    sorted({1000, 2500, 5000, 10000, 25000, 50000, 100000, 200000, 250000, 500000, *EMPFOHLENE_MASSSTAEBE.values()})
+)
 
 # (Muster, Ersetzung) für Textfelder der Vorlage
 _LABEL_REPLACEMENTS = (
@@ -416,6 +452,10 @@ def load_print_template(
         _apply_canvas_view(layout, canvas)
     if scale:
         _apply_scale(layout, scale)
+    _apply_thw_grid_interval(layout)
+    _apply_mgrs_label_offset(layout)
+    _fix_scalebar_units(layout)
+    _fix_scalebar_switch(layout)
     _apply_overview_layers(layout)
     if info.tidy_legend:
         for legend in _items_of_type(layout, QgsLayoutItemLegend):
@@ -608,6 +648,105 @@ def _apply_scale(layout: QgsPrintLayout, scale: int) -> None:
         logger.warning("Vorlage ohne Hauptkarte: Maßstab 1:%s nicht gesetzt", scale)
         return
     main_map.setScale(scale)
+
+
+def _apply_thw_grid_interval(layout: QgsPrintLayout) -> None:
+    """Maschenweite und Beschriftung des Kilometergitters der THW-Vorlagen nach dem Maßstab der Hauptkarte."""
+    main_map = next((m for m in _items_of_type(layout, QgsLayoutItemMap) if m.id() == _MAIN_MAP_ID), None)
+    if main_map is None:
+        return
+    for grid in main_map.grids().asList():
+        if grid.name() != _THW_KM_GRID:
+            continue
+        for prop in (
+            QgsLayoutObject.DataDefinedProperty.MapGridIntervalX,
+            QgsLayoutObject.DataDefinedProperty.MapGridIntervalY,
+        ):
+            grid.dataDefinedProperties().setProperty(prop, QgsProperty.fromExpression(_THW_KM_GRID_INTERVAL_EXPR))
+        grid.setAnnotationExpression(_THW_KM_GRID_ANNOTATION_EXPR)
+    # Die Karte wertet beim Aktualisieren auch die Ausdrücke ihrer Gitter aus
+    main_map.refresh()
+
+
+def _mgrs_label_distance_expr(min_mm: float) -> str:
+    """Abstand d der Planquadrat-Beschriftung von der 100-km-Linie in Metern, mindestens `min_mm` auf dem Papier."""
+    return (
+        f"with_variable('_m', {min_mm:.3f} * @map_scale / 1000, coalesce(array_first(array_filter("
+        "array(500, 1000, 2500, 5000, 10000, 25000), @element >= @_m)), 50000))"
+    )
+
+
+def _apply_mgrs_label_offset(layout: QgsPrintLayout) -> None:
+    """Beschriftung der MGRS-Planquadrate mit maßstabsabhängigem Abstand zur 100-km-Linie (siehe oben)."""
+    main_map = next((m for m in _items_of_type(layout, QgsLayoutItemMap) if m.id() == _MAIN_MAP_ID), None)
+    if main_map is None:
+        return
+    for grid in main_map.grids().asList():
+        if grid.name() not in _MGRS_LABEL_GRIDS:
+            continue
+        # Das Gitter unten/rechts stand in den Vorlagen fest auf EPSG:25832: In Zone 33 lagen seine Linien dann
+        # in Zone-32-Koordinaten, die der Ausdruck als Zone 33 las („GD“ statt „UU“). Ohne KBS folgt es der Karte
+        if grid.crs().isValid():
+            logger.debug("MGRS-Gitter %s: KBS %s entfernt", grid.name(), grid.crs().authid())
+            grid.setCrs(QgsCoordinateReferenceSystem())
+        expression = grid.annotationExpression()
+        if _MGRS_LABEL_OLD_CONDITION not in expression:
+            continue
+        text_format = grid.annotationTextFormat()
+        size_mm = text_format.size()
+        if text_format.sizeUnit() == Qgis.RenderUnit.Points:
+            size_mm *= 25.4 / 72
+        elif text_format.sizeUnit() != Qgis.RenderUnit.Millimeters:
+            size_mm = 4.2  # 12 pt
+        d = _mgrs_label_distance_expr(_MGRS_LABEL_EM * size_mm)
+        props = grid.dataDefinedProperties()
+        for interval, offset in (
+            (QgsLayoutObject.DataDefinedProperty.MapGridIntervalX, QgsLayoutObject.DataDefinedProperty.MapGridOffsetX),
+            (QgsLayoutObject.DataDefinedProperty.MapGridIntervalY, QgsLayoutObject.DataDefinedProperty.MapGridOffsetY),
+        ):
+            props.setProperty(interval, QgsProperty.fromExpression(f"2 * {d}"))
+            props.setProperty(offset, QgsProperty.fromExpression(d))
+        condition = f"abs((@grid_number%100000)-({d}))<1 or abs((@grid_number%100000)-(100000-({d})))<1"
+        grid.setAnnotationExpression(expression.replace(_MGRS_LABEL_OLD_CONDITION, condition))
+    main_map.refresh()
+
+
+def _fix_scalebar_units(layout: QgsPrintLayout) -> None:
+    """Maßstabsleisten in echten Einheiten (m, km) mit „Karteneinheiten je Einheit“ ≠ 1 berichtigen.
+
+    QGIS rechnet die gemessene Breite schon in die Einheit um und teilt die Beschriftung dann noch einmal
+    durch diesen Faktor: Die Vorlagen der THW-Leitung (km, Faktor 1000) beschrifteten 4 km als „0,004 km“.
+    Der Faktor gehört nur zu Leisten in Karteneinheiten.
+    """
+    for bar in _items_of_type(layout, QgsLayoutItemScaleBar):
+        if bar.units() != Qgis.DistanceUnit.Unknown and bar.mapUnitsPerScaleBarUnit() != 1:
+            logger.debug("Maßstabsleiste %s: Faktor %s → 1", bar.id(), bar.mapUnitsPerScaleBarUnit())
+            bar.setMapUnitsPerScaleBarUnit(1)
+            bar.update()
+
+
+# Die Vorlagen der THW-Leitung schalten zwischen Leiste in m und km um, indem sie die nicht gebrauchte per Ausdruck
+# auf y = 1000 mm schieben: auf A0 (841 mm hoch) knapp unter das Blatt, wo sie im Layout-Editor zu sehen ist
+_SCALEBAR_PARK_EXPR = re.compile(r"\s*if\((?P<hidden>.*),\s*1000\s*,\s*[\d.]+\s*\)\s*", re.S)
+
+
+def _fix_scalebar_switch(layout: QgsPrintLayout) -> None:
+    """Nicht gebrauchte Maßstabsleiste an ihrem Platz ausblenden (durchsichtig, kein Export) statt sie wegzuschieben."""
+    for bar in _items_of_type(layout, QgsLayoutItemScaleBar):
+        props = bar.dataDefinedProperties()
+        position_y = props.property(QgsLayoutObject.DataDefinedProperty.PositionY)
+        if not position_y.isActive() or position_y.propertyType() != Qgis.PropertyType.Expression:
+            continue
+        match = _SCALEBAR_PARK_EXPR.fullmatch(position_y.expressionString())
+        if match is None:
+            continue
+        hidden = match["hidden"]
+        logger.debug("Maßstabsleiste %s: ausgeblendet statt verschoben, wenn %s", bar.id(), hidden)
+        props.setProperty(QgsLayoutObject.DataDefinedProperty.PositionY, QgsProperty())
+        opacity = QgsProperty.fromExpression(f"if({hidden}, 0, 100)")
+        props.setProperty(QgsLayoutObject.DataDefinedProperty.Opacity, opacity)
+        props.setProperty(QgsLayoutObject.DataDefinedProperty.ExcludeFromExports, QgsProperty.fromExpression(hidden))
+        bar.refreshDataDefinedProperty(QgsLayoutObject.DataDefinedProperty.AllProperties)
 
 
 def _basemap_layers() -> list:

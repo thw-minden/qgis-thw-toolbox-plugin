@@ -9,9 +9,11 @@
 - **Linienart für Linien und Pfeile**: In der Gestaltung lässt sich die Linie wie der Rand eines Gebiets durchgezogen, gestrichelt oder gepunktet darstellen (auch in Legende und Vorschau); ältere Linien bleiben durchgezogen
 
 ### Geändert
+- **THW-Druckvorlagen**: Vorauswahl „THW A4 quer“, Maßstäbe bis 1 : 500 000, Bildmitte auch als UTMREF, Übersichtskarten 100- und 15-fach
 - **Ebenen-Ansicht**: Die Gruppe „Objektplanung“ und ihre Layer werden eingeklappt angelegt
 
 ### Behoben
+- **THW-Druckvorlagen**: km-Maßstabsleiste um Faktor 1000 falsch, auf A0 doppelt; km-Gitter folgt dem Maßstab, ohne 100-km-Ziffern; MGRS-Planquadrate unten/rechts außerhalb Zone 32 falsch; sie und die Gradzahlen überdecken den Rand nicht mehr; Legende: Zeichen der THW-Dienststellen nicht mehr riesig
 - **Beschriftung von Linien und Gebieten im Druck**: Sie fehlte in Druckvorlagen im Maßstab 1 : 50 000 (bisher nur bis zu diesem Maßstab gezeigt); jetzt wie bei Punkten in jedem Maßstab. Bestehende Projekte werden beim Öffnen umgestellt, eigene Maßstabsgrenzen bleiben
 - **QGIS 4.4**: Klick auf eine Linie oder ein Gebiet brach mit `AttributeError: … ICON_FULL_BOX` ab (Icon-Enum der Rubberbands nach `Qgis.RubberBandIconType` verschoben); veraltete Enum-Namen durch aktuelle ersetzt
 - **Gestaltung in den Details**: Knopf und Popup sind bei niedriger DPI bzw. kleiner Schrift groß genug; der Menüpfeil überdeckt den Text nicht mehr, das Popup schneidet nach dem Wechsel zwischen Linie, Punkt und Text nichts mehr ab

@@ -55,6 +55,8 @@ from .theme import muted_style
 _LAST_DIR_KEY = "THWToolbox/print/template_import_dir"
 # Zuletzt gewählter Maßstab: automatisch, die Empfehlung des Papierformats oder ein fester Wert
 _SCALE_KEY = "THWToolbox/print/massstab"
+# Beim Öffnen gewählt, solange keine andere Vorlage verlangt ist
+_DEFAULT_TEMPLATE = "THW_A4_QUER.qpt"
 _SCALE_AUTO = 0
 _SCALE_RECOMMENDED = -1
 
@@ -279,7 +281,7 @@ class TemplateDialog(QDialog):
         )
 
     def _populate(self, select_path: str | None = None) -> None:
-        """Vorlagen nach Gruppen auflisten; `select_path` bzw. die erste Vorlage wird ausgewählt."""
+        """Vorlagen nach Gruppen auflisten; gewählt wird `select_path`, sonst THW A4 quer bzw. die erste Vorlage."""
         self._tree.clear()
         groups: dict[str, QTreeWidgetItem] = {}
         selected = None
@@ -294,7 +296,8 @@ class TemplateDialog(QDialog):
             item = QTreeWidgetItem(group, [entry.name])
             item.setData(0, Qt.ItemDataRole.UserRole, entry)
             item.setToolTip(0, entry.path)
-            if selected is None or entry.path == select_path:
+            wanted = entry.path == select_path if select_path else os.path.basename(entry.path) == _DEFAULT_TEMPLATE
+            if selected is None or wanted:
                 selected = item
         self._tree.expandAll()
 
