@@ -42,13 +42,19 @@ from qgis.core import (
     QgsLayoutItemLegend,
     QgsLayoutItemMap,
     QgsLayoutItemPicture,
+    QgsLayoutItemScaleBar,
+    QgsLayoutObject,
     QgsLayoutPoint,
     QgsLayoutSize,
+    QgsPointXY,
     QgsPrintLayout,
     QgsProject,
+    QgsProperty,
     QgsReadWriteContext,
     QgsRectangle,
+    QgsReferencedPointXY,
     QgsSettings,
+    QgsUnitTypes,
     QgsVectorLayer,
 )
 from qgis.PyQt.QtXml import QDomDocument, QDomElement
@@ -111,13 +117,46 @@ EINHEIT_ZEICHEN = {
     "zugtrupp": ("Zugtrupp", "Taktisches_Zeichen-Zugtrupp.svg"),
 }
 
+# Kilometergitter der THW-Vorlagen: beschriftet jede Linie (100 m: nur die Ziffer, volle km: die km-Zahl).
+# Feste 100 m wären bei kleinem Maßstab eine Zahl je Millimeter – die Maschenweite folgt daher dem Maßstab
+# (100 m bis 1 : 25 000, 1 km ab 1 : 50 000 bis 1 : 150 000, darüber 10 km); als Ausdruck, damit sie
+# auch später passt, wenn der Maßstab im Layout geändert wird
+_THW_KM_GRID = "1km"
+_THW_KM_GRID_INTERVAL_EXPR = "if(@map_scale <= 37500, 100, if(@map_scale <= 150000, 1000, 10000))"
+
+# Beschriftung des Kilometergitters: volle km zweistellig, 100-m-Zwischenlinien nur mit ihrer Ziffer. Die
+# 100-km-Stellen (früher hochgestellt, „⁴97“) entfallen: Sie stehen schon im MGRS-Planquadrat (z. B. „MV“) und
+# machten die Beschriftung bei kleinem Maßstab (jede Linie ein voller km) so breit, dass sie ineinander und
+# über den Kartenrand lief
+_THW_KM_GRID_ANNOTATION_EXPR = """\
+-- volle Kilometer: zweistellige km-Zahl (die 100-km-Stelle steht im MGRS-Planquadrat)
+-- 100-m-Zwischenlinien: nur die 100-m-Ziffer
+with_variable('v', to_int(round(@grid_number)),
+with_variable('h', to_int(floor(@v/100)%10),
+  if(@h = 0,
+     lpad(to_string(to_int(floor(@v/1000)%100)), 2, '0'),
+     to_string(@h)
+  )
+))"""
+
+# MGRS-Planquadrate („MV“) der THW-Vorlagen: Zwei Gitter beschriften je eine Linie dies- und jenseits jeder
+# 100-km-Linie mit dem Planquadrat, in dem sie liegt. Fest 500 m daneben lagen die Beschriftungen bei
+# 1 : 500 000 nur 1 mm von der Linie und liefen ineinander („MNA“). Der Abstand d folgt daher dem Maßstab:
+# mindestens _MGRS_LABEL_EM Schrifthöhen auf dem Papier, gerundet auf einen Teiler von 50 km, damit die Linien
+# im Abstand 2·d (versetzt um d) genau d vor und hinter jeder 100-km-Linie liegen
+_MGRS_LABEL_GRIDS = ("MGRS top left labels", "MGRS bottom right labels")
+_MGRS_LABEL_EM = 1.5
+_MGRS_LABEL_OLD_CONDITION = "abs((@grid_number%100000)-500)<1 or abs((@grid_number%100000)-99500)<1"
+
 _STANDARD_SCALES = (500, 1000, 2500, 5000, 10000, 25000, 50000, 100000, 200000, 250000, 500000, 1000000)
 
 # Empfohlener Maßstab der Hauptkarte je Papierformat. Wie in den Vorlagen der THW-Leitung zeigt jedes
 # Format etwa denselben Ausschnitt (rund 3,3 × 2,6 km), größeres Papier also mehr Einzelheiten.
 EMPFOHLENE_MASSSTAEBE = {"A4": 15000, "A3": 10000, "A2": 7500, "A1": 5000, "A0": 3500}
 # Zur Auswahl im Druckvorlagen-Dialog, zusätzlich zu den empfohlenen
-MASSSTAB_VORSCHLAEGE = tuple(sorted({1000, 2500, 5000, 10000, 25000, 50000, 100000, *EMPFOHLENE_MASSSTAEBE.values()}))
+MASSSTAB_VORSCHLAEGE = tuple(
+    sorted({1000, 2500, 5000, 10000, 25000, 50000, 100000, 200000, 250000, 500000, *EMPFOHLENE_MASSSTAEBE.values()})
+)
 
 # (Muster, Ersetzung) für Textfelder der Vorlage
 _LABEL_REPLACEMENTS = (
@@ -298,10 +337,21 @@ class TemplateInfo:
     map_size_mm: tuple[float, float] | None = None  # Breite, Höhe der Hauptkarte
     canvas_extent: bool = False  # Hauptkarte trägt Toolbox-Gitter und übernimmt den Kartenausschnitt
     unit_sign: bool = False  # Platz für das taktische Zeichen der Einheit (`Taktisches Zeichen Einheit`)
+    map_crs: str = ""  # KBS der Hauptkarte laut Vorlage (authid), leer: das des Projekts
+    map_extent_width: float | None = None  # Breite ihres Ausschnitts in Karteneinheiten, ergibt den Maßstab
 
     @property
     def recommended_scale(self) -> int | None:
         return EMPFOHLENE_MASSSTAEBE.get(self.paper)
+
+
+@dataclass(frozen=True)
+class PrintArea:
+    """Was die Hauptkarte zeigen wird: Ausschnitt `extent` im KBS `crs` und Maßstab `scale`."""
+
+    extent: QgsRectangle
+    crs: QgsCoordinateReferenceSystem
+    scale: float
 
 
 _LAYOUT_ITEM_PAGE = "65638"
@@ -335,12 +385,102 @@ def _template_info(path: str, _mtime: float) -> TemplateInfo:
     unit_sign = any(i.attribute("id") == _UNIT_SIGN_ID for i in items)
     if main_map is None:
         return TemplateInfo(paper=_paper_format(page_size), unit_sign=unit_sign)
+    # Nur die eigenen Kindelemente der Karte – Gitter und Übersichtsrahmen haben eigene KBS
+    extent = main_map.firstChildElement("Extent")
+    try:
+        extent_width = float(extent.attribute("xmax")) - float(extent.attribute("xmin"))
+    except ValueError:
+        extent_width = None
+    authid = main_map.firstChildElement("crs").firstChildElement("spatialrefsys").firstChildElement("authid")
     return TemplateInfo(
         paper=_paper_format(page_size),
         map_size_mm=_size_mm(main_map.attribute("size")),
         canvas_extent=any(g.attribute("name") in GITTER_NAMEN for g in _elements(main_map, "ComposerMapGrid")),
         unit_sign=unit_sign,
+        map_crs=authid.text().strip(),
+        map_extent_width=extent_width if extent_width and extent_width > 0 else None,
     )
+
+
+def print_area(
+    info: TemplateInfo, canvas, scale: int | None = None, center: QgsReferencedPointXY | None = None
+) -> PrintArea | None:
+    """Ausschnitt der Hauptkarte, wie `load_print_template` ihn mit `canvas`, `scale` und `center` setzen wird.
+
+    Für die Vorschau im Druckvorlagen-Dialog, ohne die Vorlage zu laden. `None`, wenn er sich nicht
+    bestimmen lässt (Vorlage ohne Hauptkarte, Karte in Grad, Ausschnitt außerhalb des KBS).
+    """
+    if not info.map_size_mm or min(info.map_size_mm) <= 0:
+        return None
+    width_mm, height_mm = info.map_size_mm
+    if info.canvas_extent:
+        planned = _canvas_area(canvas, width_mm, height_mm, scale, center)
+        if planned is None:
+            return None
+        crs, center, scale = planned
+    else:
+        crs = QgsCoordinateReferenceSystem(info.map_crs) if info.map_crs else QgsProject.instance().crs()
+        if not crs.isValid() or crs.isGeographic():
+            return None
+        center = _center_in(crs, canvas, center)
+        if center is None:
+            return None
+        if not scale:
+            if info.map_extent_width is None:
+                return None
+            scale = info.map_extent_width * _meters_per_unit(crs) * 1000 / width_mm
+    return PrintArea(_rect_around(center, width_mm, height_mm, scale, _meters_per_unit(crs)), crs, scale)
+
+
+def _meters_per_unit(crs: QgsCoordinateReferenceSystem) -> float:
+    return QgsUnitTypes.fromUnitToUnitFactor(crs.mapUnits(), Qgis.DistanceUnit.Meters) or 1.0
+
+
+def _rect_around(center, width_mm: float, height_mm: float, scale: float, meters_per_unit: float) -> QgsRectangle:
+    """Rechteck um `center`, das bei `scale` eine Karte von `width_mm` × `height_mm` füllt."""
+    half_w = width_mm * scale / 1000 / meters_per_unit / 2
+    half_h = height_mm * scale / 1000 / meters_per_unit / 2
+    return QgsRectangle(center.x() - half_w, center.y() - half_h, center.x() + half_w, center.y() + half_h)
+
+
+def _center_in(crs: QgsCoordinateReferenceSystem, canvas, center: QgsReferencedPointXY | None) -> QgsPointXY | None:
+    """`center` (sonst die Mitte des Kartenfensters) im KBS `crs`; `None`, wenn nicht umrechenbar."""
+    if center is None:
+        center = QgsReferencedPointXY(canvas.extent().center(), canvas.mapSettings().destinationCrs())
+    try:
+        return QgsCoordinateTransform(center.crs(), crs, QgsProject.instance()).transform(QgsPointXY(center))
+    except Exception:  # QgsCsException außerhalb des Gültigkeitsbereichs
+        return None
+
+
+def _canvas_area(canvas, width_mm: float, height_mm: float, scale: int | None, center=None):
+    """Vorlagen mit Toolbox-Gitter: (UTM-KBS, Mitte, Maßstab) für den Ausschnitt des Kartenfensters.
+
+    Ohne `scale` wird der Ausschnitt ganz gezeigt und der Maßstab auf einen gängigen aufgerundet, damit die
+    Maschenweite des Gitters passt. Mit `center` (auf der Karte gewählt) liegt die Mitte dort, in deren
+    UTM-Zone. `None`, wenn sich der Ausschnitt nicht nach UTM umrechnen lässt.
+    """
+    canvas_crs = canvas.mapSettings().destinationCrs()
+    try:
+        if center is not None:
+            utm = _utm_crs(QgsRectangle(QgsPointXY(center), QgsPointXY(center)), center.crs())
+        else:
+            utm = _utm_crs(canvas.extent(), canvas_crs)
+        extent = QgsCoordinateTransform(canvas_crs, utm, QgsProject.instance()).transformBoundingBox(canvas.extent())
+    except Exception as e:  # QgsCsException bei Ausschnitten außerhalb des Gültigkeitsbereichs
+        logger.debug("Kartenausschnitt nicht nach UTM umrechenbar: %s", e)
+        return None
+    if extent.isEmpty():
+        return None
+    if not scale:
+        # Wie QgsLayoutItemMap.zoomToExtent: ganz zeigen, die knappere Seite gibt den Maßstab vor
+        width_m = max(extent.width(), extent.height() * width_mm / height_mm)
+        fitted = width_m * 1000 / width_mm
+        scale = next((s for s in _STANDARD_SCALES if s >= fitted), fitted)
+    point = QgsPointXY(extent.center()) if center is None else _center_in(utm, canvas, center)
+    if point is None:
+        return None
+    return utm, point, scale
 
 
 def _xml_root(path: str) -> QDomElement:
@@ -382,14 +522,20 @@ def _paper_format(size_mm: tuple[float, float] | None) -> str | None:
 
 
 def load_print_template(
-    path: str, info: PrintInfo, assets_dir: str, canvas=None, scale: int | None = None
+    path: str,
+    info: PrintInfo,
+    assets_dir: str,
+    canvas=None,
+    scale: int | None = None,
+    center: QgsReferencedPointXY | None = None,
 ) -> QgsPrintLayout:
     """Lädt `path` als neues Layout und wendet `info` an. Wirft `ValueError` bei Fehlern.
 
     Mit `canvas` übernehmen Vorlagen mit UTMREF-/LONLAT-Gitter dessen Kartenausschnitt,
     alle übrigen (z. B. THW-Leitung) werden auf dessen Mitte zentriert.
     Mit `scale` erhält die Hauptkarte diesen Maßstab (um ihre Mitte), statt ihn aus dem
-    Kartenausschnitt bzw. der Vorlage zu übernehmen.
+    Kartenausschnitt bzw. der Vorlage zu übernehmen. Mit `center` (auf der Karte gewählt) liegt
+    die Mitte dort statt in der Mitte des Kartenfensters.
     """
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -413,9 +559,13 @@ def load_print_template(
     _apply_unit_sign(layout, info.einheit_zeichen, assets_dir)
     _apply_grid(layout, info.gitter)
     if canvas is not None:
-        _apply_canvas_view(layout, canvas)
-    if scale:
+        _apply_canvas_view(layout, canvas, scale, center)
+    elif scale:
         _apply_scale(layout, scale)
+    _apply_thw_grid_interval(layout)
+    _apply_mgrs_label_offset(layout)
+    _fix_scalebar_units(layout)
+    _fix_scalebar_switch(layout)
     _apply_overview_layers(layout)
     if info.tidy_legend:
         for legend in _items_of_type(layout, QgsLayoutItemLegend):
@@ -537,50 +687,46 @@ def _utm_crs(extent, crs) -> QgsCoordinateReferenceSystem:
     return QgsCoordinateReferenceSystem(f"EPSG:{(32600 if center.y() >= 0 else 32700) + zone}")
 
 
-def _apply_canvas_view(layout: QgsPrintLayout, canvas) -> None:
+def _apply_canvas_view(layout: QgsPrintLayout, canvas, scale: int | None = None, center=None) -> None:
     """Kartenausschnitt des Hauptfensters in die Hauptkarte übernehmen, in dessen UTM-Zone.
 
     Die Karte ist auch mit Lon/Lat-Gitter UTM-projiziert, damit der Maßstab stimmt.
-    Vorlagen ohne Toolbox-Gitter (THW-Leitung, eigene) behalten Maßstab und KBS und
-    werden nur auf die Mitte des Hauptfensters zentriert.
+    Vorlagen ohne Toolbox-Gitter (THW-Leitung, eigene) behalten KBS und – ohne `scale` – den
+    Maßstab und werden nur auf die Mitte des Hauptfensters zentriert. Die Vorschau im Dialog
+    (`print_area`) rechnet genauso.
     """
     maps = _items_of_type(layout, QgsLayoutItemMap)
     main_map = next((m for m in maps if m.id() == _MAIN_MAP_ID), None)
     grids = _template_grids(main_map) if main_map is not None else {}
     if not grids:
-        _center_maps(maps, canvas)
+        _center_maps(maps, canvas, center)
+        if scale:
+            _apply_scale(layout, scale)
         return
 
-    canvas_crs = canvas.mapSettings().destinationCrs()
-    try:
-        utm = _utm_crs(canvas.extent(), canvas_crs)
-        extent = QgsCoordinateTransform(canvas_crs, utm, QgsProject.instance()).transformBoundingBox(canvas.extent())
-    except Exception as e:  # QgsCsException bei Ausschnitten außerhalb des Gültigkeitsbereichs
-        logger.warning("Kartenausschnitt konnte nicht übernommen werden: %s", e)
+    width_mm, height_mm = main_map.rect().width(), main_map.rect().height()
+    planned = _canvas_area(canvas, width_mm, height_mm, scale, center) if width_mm > 0 and height_mm > 0 else None
+    if planned is None:
+        logger.warning("Kartenausschnitt konnte nicht übernommen werden")
         return
+    utm, center, scale = planned
 
     for map_item in maps:
         map_item.setCrs(utm)
     if GITTER_UTMREF in grids:
         grids[GITTER_UTMREF].setCrs(utm)
 
-    main_map.zoomToExtent(extent)
-    # Auf einen gängigen Kartenmaßstab aufrunden, damit die Maschenweite des Gitters passt
-    scale = next((s for s in _STANDARD_SCALES if s >= main_map.scale()), None)
-    if scale:
-        main_map.setScale(scale)
+    main_map.zoomToExtent(_rect_around(center, width_mm, height_mm, scale, _meters_per_unit(utm)))
+    main_map.setScale(scale)
 
 
-def _center_maps(maps: list, canvas) -> None:
-    """Alle Karten (auch die Übersichten, deren Rahmen die Hauptkarte zeigt) auf die
+def _center_maps(maps: list, canvas, center: QgsReferencedPointXY | None = None) -> None:
+    """Alle Karten (auch die Übersichten, deren Rahmen die Hauptkarte zeigt) auf `center` bzw. die
     Mitte des Hauptfensters schieben, jede in ihrem eigenen KBS und Maßstab."""
-    canvas_crs = canvas.mapSettings().destinationCrs()
-    center = canvas.extent().center()
     for map_item in maps:
-        try:
-            c = QgsCoordinateTransform(canvas_crs, map_item.crs(), QgsProject.instance()).transform(center)
-        except Exception as e:  # QgsCsException außerhalb des Gültigkeitsbereichs des KBS
-            logger.warning("Karte %s konnte nicht zentriert werden: %s", map_item.id(), e)
+        c = _center_in(map_item.crs(), canvas, center)
+        if c is None:
+            logger.warning("Karte %s konnte nicht zentriert werden", map_item.id())
             continue
         extent = map_item.extent()
         half_w, half_h = extent.width() / 2, extent.height() / 2
@@ -608,6 +754,105 @@ def _apply_scale(layout: QgsPrintLayout, scale: int) -> None:
         logger.warning("Vorlage ohne Hauptkarte: Maßstab 1:%s nicht gesetzt", scale)
         return
     main_map.setScale(scale)
+
+
+def _apply_thw_grid_interval(layout: QgsPrintLayout) -> None:
+    """Maschenweite und Beschriftung des Kilometergitters der THW-Vorlagen nach dem Maßstab der Hauptkarte."""
+    main_map = next((m for m in _items_of_type(layout, QgsLayoutItemMap) if m.id() == _MAIN_MAP_ID), None)
+    if main_map is None:
+        return
+    for grid in main_map.grids().asList():
+        if grid.name() != _THW_KM_GRID:
+            continue
+        for prop in (
+            QgsLayoutObject.DataDefinedProperty.MapGridIntervalX,
+            QgsLayoutObject.DataDefinedProperty.MapGridIntervalY,
+        ):
+            grid.dataDefinedProperties().setProperty(prop, QgsProperty.fromExpression(_THW_KM_GRID_INTERVAL_EXPR))
+        grid.setAnnotationExpression(_THW_KM_GRID_ANNOTATION_EXPR)
+    # Die Karte wertet beim Aktualisieren auch die Ausdrücke ihrer Gitter aus
+    main_map.refresh()
+
+
+def _mgrs_label_distance_expr(min_mm: float) -> str:
+    """Abstand d der Planquadrat-Beschriftung von der 100-km-Linie in Metern, mindestens `min_mm` auf dem Papier."""
+    return (
+        f"with_variable('_m', {min_mm:.3f} * @map_scale / 1000, coalesce(array_first(array_filter("
+        "array(500, 1000, 2500, 5000, 10000, 25000), @element >= @_m)), 50000))"
+    )
+
+
+def _apply_mgrs_label_offset(layout: QgsPrintLayout) -> None:
+    """Beschriftung der MGRS-Planquadrate mit maßstabsabhängigem Abstand zur 100-km-Linie (siehe oben)."""
+    main_map = next((m for m in _items_of_type(layout, QgsLayoutItemMap) if m.id() == _MAIN_MAP_ID), None)
+    if main_map is None:
+        return
+    for grid in main_map.grids().asList():
+        if grid.name() not in _MGRS_LABEL_GRIDS:
+            continue
+        # Das Gitter unten/rechts stand in den Vorlagen fest auf EPSG:25832: In Zone 33 lagen seine Linien dann
+        # in Zone-32-Koordinaten, die der Ausdruck als Zone 33 las („GD“ statt „UU“). Ohne KBS folgt es der Karte
+        if grid.crs().isValid():
+            logger.debug("MGRS-Gitter %s: KBS %s entfernt", grid.name(), grid.crs().authid())
+            grid.setCrs(QgsCoordinateReferenceSystem())
+        expression = grid.annotationExpression()
+        if _MGRS_LABEL_OLD_CONDITION not in expression:
+            continue
+        text_format = grid.annotationTextFormat()
+        size_mm = text_format.size()
+        if text_format.sizeUnit() == Qgis.RenderUnit.Points:
+            size_mm *= 25.4 / 72
+        elif text_format.sizeUnit() != Qgis.RenderUnit.Millimeters:
+            size_mm = 4.2  # 12 pt
+        d = _mgrs_label_distance_expr(_MGRS_LABEL_EM * size_mm)
+        props = grid.dataDefinedProperties()
+        for interval, offset in (
+            (QgsLayoutObject.DataDefinedProperty.MapGridIntervalX, QgsLayoutObject.DataDefinedProperty.MapGridOffsetX),
+            (QgsLayoutObject.DataDefinedProperty.MapGridIntervalY, QgsLayoutObject.DataDefinedProperty.MapGridOffsetY),
+        ):
+            props.setProperty(interval, QgsProperty.fromExpression(f"2 * {d}"))
+            props.setProperty(offset, QgsProperty.fromExpression(d))
+        condition = f"abs((@grid_number%100000)-({d}))<1 or abs((@grid_number%100000)-(100000-({d})))<1"
+        grid.setAnnotationExpression(expression.replace(_MGRS_LABEL_OLD_CONDITION, condition))
+    main_map.refresh()
+
+
+def _fix_scalebar_units(layout: QgsPrintLayout) -> None:
+    """Maßstabsleisten in echten Einheiten (m, km) mit „Karteneinheiten je Einheit“ ≠ 1 berichtigen.
+
+    QGIS rechnet die gemessene Breite schon in die Einheit um und teilt die Beschriftung dann noch einmal
+    durch diesen Faktor: Die Vorlagen der THW-Leitung (km, Faktor 1000) beschrifteten 4 km als „0,004 km“.
+    Der Faktor gehört nur zu Leisten in Karteneinheiten.
+    """
+    for bar in _items_of_type(layout, QgsLayoutItemScaleBar):
+        if bar.units() != Qgis.DistanceUnit.Unknown and bar.mapUnitsPerScaleBarUnit() != 1:
+            logger.debug("Maßstabsleiste %s: Faktor %s → 1", bar.id(), bar.mapUnitsPerScaleBarUnit())
+            bar.setMapUnitsPerScaleBarUnit(1)
+            bar.update()
+
+
+# Die Vorlagen der THW-Leitung schalten zwischen Leiste in m und km um, indem sie die nicht gebrauchte per Ausdruck
+# auf y = 1000 mm schieben: auf A0 (841 mm hoch) knapp unter das Blatt, wo sie im Layout-Editor zu sehen ist
+_SCALEBAR_PARK_EXPR = re.compile(r"\s*if\((?P<hidden>.*),\s*1000\s*,\s*[\d.]+\s*\)\s*", re.S)
+
+
+def _fix_scalebar_switch(layout: QgsPrintLayout) -> None:
+    """Nicht gebrauchte Maßstabsleiste an ihrem Platz ausblenden (durchsichtig, kein Export) statt sie wegzuschieben."""
+    for bar in _items_of_type(layout, QgsLayoutItemScaleBar):
+        props = bar.dataDefinedProperties()
+        position_y = props.property(QgsLayoutObject.DataDefinedProperty.PositionY)
+        if not position_y.isActive() or position_y.propertyType() != Qgis.PropertyType.Expression:
+            continue
+        match = _SCALEBAR_PARK_EXPR.fullmatch(position_y.expressionString())
+        if match is None:
+            continue
+        hidden = match["hidden"]
+        logger.debug("Maßstabsleiste %s: ausgeblendet statt verschoben, wenn %s", bar.id(), hidden)
+        props.setProperty(QgsLayoutObject.DataDefinedProperty.PositionY, QgsProperty())
+        opacity = QgsProperty.fromExpression(f"if({hidden}, 0, 100)")
+        props.setProperty(QgsLayoutObject.DataDefinedProperty.Opacity, opacity)
+        props.setProperty(QgsLayoutObject.DataDefinedProperty.ExcludeFromExports, QgsProperty.fromExpression(hidden))
+        bar.refreshDataDefinedProperty(QgsLayoutObject.DataDefinedProperty.AllProperties)
 
 
 def _basemap_layers() -> list:

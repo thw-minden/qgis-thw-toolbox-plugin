@@ -1,4 +1,5 @@
-"""Gestaltung eines Pfeils, Punkts oder Texts im Popup: Farbe, Deckkraft, bei Pfeilen Linienbreite und Spitzen.
+"""Gestaltung eines Pfeils, Punkts oder Texts im Popup: Farbe, Deckkraft, bei Pfeilen Linienbreite, Linienart
+und Spitzen.
 
 Aufbau wie die Gestaltung der Gebiete (``zone_style_popup``): eine Schaltfläche mit Vorschau,
 das Popup ändert sofort. Gemeldet werden nur die geänderten Angaben, damit bei mehreren
@@ -14,12 +15,10 @@ from qgis.PyQt.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QMenu,
     QPushButton,
     QSlider,
     QToolButton,
     QWidget,
-    QWidgetAction,
 )
 
 from ..planning.object_style import (
@@ -33,8 +32,9 @@ from ..planning.object_style import (
     MIN_OPACITY,
     ObjectStyle,
 )
+from ..planning.zone_style import STROKE_STYLES
 from .theme import muted_color, muted_style
-from .zone_style_popup import COLORS, color_name, swatch_icon
+from .zone_style_popup import COLORS, PEN_STYLES, PopupStyleButton, color_name, line_icon, swatch_icon
 
 _ICON_PX = 20
 
@@ -46,14 +46,17 @@ _TITLES = {KIND_ARROW: "Gestaltung der Linie", KIND_POINT: "Gestaltung des Punkt
 _TYPE_NAMES = {KIND_ARROW: "Linientyps", KIND_POINT: "Punkttyps", KIND_TEXT: "Texttyps"}
 
 
-def _arrow_icon(arrows: str, color: str | None = None, px: int = _ICON_PX) -> QIcon:
-    """Waagerechte Linie mit den Spitzen des Modus."""
+def _arrow_icon(arrows: str, color: str | None = None, line_style: str = "solid", px: int = _ICON_PX) -> QIcon:
+    """Waagerechte Linie in der Linienart mit den Spitzen des Modus."""
     pixmap = QPixmap(px, px)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     pen_color = QColor(color) if color else QColor(muted_color()).lighter(160)
-    painter.setPen(QPen(pen_color, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    pen_style = PEN_STYLES.get(line_style, Qt.PenStyle.SolidLine)
+    # Flache Enden, sonst laufen die Striche der kleinen Vorschau ineinander
+    cap = Qt.PenCapStyle.RoundCap if pen_style == Qt.PenStyle.SolidLine else Qt.PenCapStyle.FlatCap
+    painter.setPen(QPen(pen_color, 2, pen_style, cap))
     y = px / 2
     painter.drawLine(QPointF(3, y), QPointF(px - 3, y))
     painter.setPen(Qt.PenStyle.NoPen)
@@ -93,7 +96,7 @@ def _dot_icon(color: str, opacity: float, text: bool, px: int = _ICON_PX) -> QIc
 
 def object_style_icon(style: ObjectStyle, kind: str, px: int = _ICON_PX) -> QIcon:
     if kind == KIND_ARROW:
-        return _arrow_icon(style.arrows, style.color, px)
+        return _arrow_icon(style.arrows, style.color, style.line_style, px)
     return _dot_icon(style.color, style.opacity, kind == KIND_TEXT, px)
 
 
@@ -180,6 +183,23 @@ class _ObjectStyleEditor(QWidget):
         width_row.addStretch()
         grid.addLayout(width_row, 3, 1)
 
+        self._line_styles = QButtonGroup(self)
+        line_row = QHBoxLayout()
+        line_row.setSpacing(1)
+        for key, name in STROKE_STYLES.items():
+            button = _tool_button(line_icon(key), name)
+            button.setProperty("value", key)
+            button.clicked.connect(lambda _c=False, k=key: self._emit(line_style=k))
+            self._line_styles.addButton(button)
+            line_row.addWidget(button)
+        line_row.addStretch()
+        self._line_style_label = QLabel("Linie")
+        self._line_style_row = QWidget()
+        self._line_style_row.setLayout(line_row)
+        line_row.setContentsMargins(0, 0, 0, 0)
+        grid.addWidget(self._line_style_label, 4, 0)
+        grid.addWidget(self._line_style_row, 4, 1)
+
         # Ob Spitzen am Anfang bzw. Ende sitzen, schalten die Häkchen in den Details
         self._arrow_size = QDoubleSpinBox()
         self._arrow_size.setRange(0.0, MAX_ARROW_SIZE)
@@ -201,7 +221,14 @@ class _ObjectStyleEditor(QWidget):
         self._reset = QPushButton("Wie Typ")
         self._reset.clicked.connect(self.reset_requested)
         grid.addWidget(self._reset, 6, 1, Qt.AlignmentFlag.AlignLeft)
-        self._line_widgets = (self._width_label, self._width, self._arrow_size_label, self._arrow_size)
+        self._line_widgets = (
+            self._width_label,
+            self._width,
+            self._line_style_label,
+            self._line_style_row,
+            self._arrow_size_label,
+            self._arrow_size,
+        )
         self.set_kind(KIND_ARROW)
 
     def set_kind(self, kind: str):
@@ -218,6 +245,8 @@ class _ObjectStyleEditor(QWidget):
         for button in self._colors.buttons():
             button.setChecked(button.property("value") == QColor(style.color).name())
         self._colors.setExclusive(True)
+        for button in self._line_styles.buttons():
+            button.setChecked(button.property("value") == style.line_style)
         for widget, value in (
             (self._opacity, round(style.opacity * 100)),
             (self._width, style.width),
@@ -241,7 +270,7 @@ class _ObjectStyleEditor(QWidget):
             self.changed.emit(changes)
 
 
-class ObjectStyleButton(QToolButton):
+class ObjectStyleButton(PopupStyleButton):
     """Zeigt die Gestaltung als Vorschau und öffnet zum Ändern ein Popup.
 
     ``changed(dict)`` meldet die geänderten Angaben, ``reset`` die Rückkehr zur Darstellung nach Typ.
@@ -254,19 +283,12 @@ class ObjectStyleButton(QToolButton):
         super().__init__(parent)
         self._style = ObjectStyle("#c62828")
         self._kind = KIND_ARROW
-        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.setIconSize(QSize(_ICON_PX, _ICON_PX))
 
-        self._menu = QMenu(self)
         self._editor = _ObjectStyleEditor(self._menu)
         self._editor.changed.connect(self._apply)
         self._editor.reset_requested.connect(self._on_reset)
         self._editor.custom_color_requested.connect(self._on_custom_color)
-        action = QWidgetAction(self._menu)
-        action.setDefaultWidget(self._editor)
-        self._menu.addAction(action)
-        self.setMenu(self._menu)
+        self._init_popup(self._editor)
         self._update_face()
 
     def set_style(self, style: ObjectStyle, kind: str):
@@ -304,6 +326,6 @@ class ObjectStyleButton(QToolButton):
         self.setIcon(object_style_icon(self._style, self._kind))
         self.setText(describe(self._style, self._kind))
         if self._kind == KIND_ARROW:
-            self.setToolTip("Gestaltung: Farbe, Deckkraft, Linienbreite und Pfeilspitzen")
+            self.setToolTip("Gestaltung: Farbe, Deckkraft, Linienbreite, Linienart und Pfeilspitzen")
         else:
             self.setToolTip("Gestaltung: Farbe und Deckkraft")

@@ -3,13 +3,13 @@ import uuid
 from collections.abc import Callable
 
 from qgis.core import (
+    Qgis,
     QgsFeature,
     QgsFeatureRequest,
     QgsField,
     QgsGeometry,
     QgsPointXY,
     QgsRenderContext,
-    QgsUnitTypes,
     QgsVectorLayer,
 )
 
@@ -105,7 +105,7 @@ class FeatureOperations:
         size = float(feat.attribute("size") or _BASE_SIZE)
         if was_fixed != fixed:
             context = QgsRenderContext.fromMapSettings(self._canvas.mapSettings())
-            mm = QgsUnitTypes.RenderUnit.RenderMillimeters
+            mm = Qgis.RenderUnit.Millimeters
             size = context.convertFromMapUnits(size, mm) if fixed else context.convertToMapUnits(size, mm)
             size = max(_MIN_SIZE, round(size, 1))
 

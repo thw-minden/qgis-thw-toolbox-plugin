@@ -1,7 +1,7 @@
 [general]
 name=THW Toolbox
 description=QGIS plugin designed for THW (Technisches Hilfswerk) operations and civil protection missions. Provides easy addition and management of tactical symbols on maps with drag & drop placement of SVG symbols for THW, Bundeswehr, fire departments, police and other organizations. Features intelligent sizing and feature management. Intended for use in civil protection and disaster response operations only.
-version=2.3.0
+version=2.3.1
 qgisMinimumVersion=3.44
 qgisMaximumVersion=4.99
 author=THW Minden
@@ -15,7 +15,18 @@ icon=icons/icon.svg
 experimental=False
 deprecated=False
 tags=THW,Feuerwehr,Polizei,Rettungswesen,Katastrophenschutz,taktische Zeichen,SVG,Symbole,Kartierung,Einsatzplanung
-changelog=2.3.0
+changelog=2.3.1
+    - New: snapping to points when drawing lines and areas or dragging their vertices (hold Ctrl to place freely)
+    - New: line style (solid, dashed, dotted) for lines and arrows
+    - New: the setup assistant looks up the incident location, centres the map on it and checks the UTM zone
+    - New: print template dialog shows the resulting scale for "Automatisch" and outlines the print area in red on the map; "Ausschnitt auf Karte anpassen" moves it
+    - Changed: THW print templates preselect "THW A4 quer", offer scales up to 1:500 000, show the map centre as UTMREF and use 100x / 15x overview maps
+    - Changed: the Objektplanung group is created collapsed in the layer panel
+    - Fixed: THW print templates: km scale bar off by a factor of 1000 and doubled on A0, km grid labels crowded at small scales, wrong MGRS square letters outside UTM zone 32, labels overlapping the map border, oversized THW-Dienststellen symbols in the legend
+    - Fixed: labels of lines and areas missing in prints at 1:50 000 and above
+    - Fixed: QGIS 4.4: clicking a line or area raised an AttributeError
+    - Fixed: style button and popup in the details too small at low DPI or small fonts
+    2.3.0
     - New: Objektplanung with texts, points (optional radius), lines with arrowheads and areas; per-object colour, opacity and line width; object list in the dock
     - New: undo / redo (Ctrl+Z, Ctrl+Y) for Objektplanung and tactical symbols, up to 100 steps per project
     - New: measurements while drawing and on the map (lengths, perimeter, area, radius); freely movable, scalable and rotatable labels

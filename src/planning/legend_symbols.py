@@ -95,7 +95,12 @@ def legend_symbol(role: str, feature):
     main.setAlphaF(style.opacity)
     if role == ROLE_ARROWS:
         symbol = QgsLineSymbol.createSimple(
-            {"line_color": _rgba(main), "line_width": str(min(style.width, 1.0)), "capstyle": "flat"}
+            {
+                "line_color": _rgba(main),
+                "line_width": str(min(style.width, 1.0)),
+                "line_style": style.line_style,
+                "capstyle": "flat",
+            }
         )
         for placement, modes, angle in (
             (Qgis.MarkerLinePlacement.LastVertex, (ARROWS_END, ARROWS_BOTH), "0"),

@@ -3,13 +3,15 @@
 import os
 from typing import Optional
 
+from qgis.core import QgsProject
 from qgis.gui import QgsCollapsibleGroupBox
-from qgis.PyQt.QtCore import Qt, pyqtSignal
+from qgis.PyQt.QtCore import QEvent, Qt, pyqtSignal
 from qgis.PyQt.QtGui import QFont, QPixmap
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
     QCheckBox,
+    QComboBox,
     QCompleter,
     QDialog,
     QFormLayout,
@@ -32,6 +34,7 @@ from qgis.PyQt.QtWidgets import (
 )
 from qgis.utils import iface
 
+from ..layout.mgrs_grid import _utm_zone
 from ..layout.print_template import PrintInfo, ortsverband_names
 from ..logging_utils import get_logger
 from ..tools.layer_setup import (
@@ -51,6 +54,7 @@ from ..tools.layer_setup import (
     set_visibility_in_project,
     zoom_to_germany,
 )
+from .nominatim_search_dialog import PlaceLookup, _format_result, place_bbox, place_point, zoom_to_place
 from .setup_common import (
     SETUP_MODE_CLASSIC,
     SETUP_MODE_WIZARD,
@@ -666,10 +670,27 @@ class AddLayerPage(QWizardPage):
 # ---------------------------------------------------------------------------
 
 
+# Nach dem Setup mindestens so viel um den Einsatzort zeigen (Meter, Projekt-CRS ist UTM)
+_PLACE_MIN_EXTENT_M = 2000.0
+# Gleiche EPSG-Basis wie UTM_ZONES: ETRS89 / UTM Zone NN Nord
+_ETRS89_UTM_BASE = 25800
+
+
+def _zone_label(zone: int) -> str:
+    return f"{zone}N"
+
+
 class FinalSetupPage(QWizardPage):
     def __init__(self, parent=None, plugin=None):
         super().__init__(parent)
         self._plugin = plugin
+        # Einsatzort bei OpenStreetMap: Treffer, gewählter Treffer, wofür gesucht wurde
+        self._lookup = PlaceLookup(self)
+        self._lookup.finished.connect(self._on_place_found)
+        self._places: list[dict] = []
+        self._looked_up: str | None = None
+        self._pending_query: str | None = None
+        self._finish_after_lookup = False
         self.setTitle("Sonstige Einstellungen")
         self.layout = QVBoxLayout(self)
         self.layout.setSpacing(12)
@@ -706,8 +727,37 @@ class FinalSetupPage(QWizardPage):
         self._einsatz_edit = QLineEdit(info.einsatz)
         form.addRow("Einsatzname:", self._einsatz_edit)
 
+        self._einsatzort_loaded = info.einsatzort
         self._einsatzort_edit = QLineEdit(info.einsatzort)
+        self._einsatzort_edit.setPlaceholderText("Bundesland, Ort oder Addresse")
+        self._einsatzort_edit.setToolTip(
+            "Wird bei OpenStreetMap gesucht: die Karte zeigt nach dem Setup diesen Ort, "
+            "und die UTM-Zone wird mit der gewählten verglichen"
+        )
+        self._einsatzort_edit.editingFinished.connect(self._lookup_place)
+        self._einsatzort_edit.textEdited.connect(self._on_place_edited)
+        # Enter im Feld sucht nur – sonst löst der Assistent „Fertig“ aus
+        self._einsatzort_edit.installEventFilter(self)
         form.addRow("Einsatzort:", self._einsatzort_edit)
+
+        self._place_choice = QComboBox()
+        self._place_choice.setToolTip("Mehrere Orte gefunden – den gemeinten wählen")
+        self._place_choice.currentIndexChanged.connect(self._show_place_status)
+        self._place_choice.hide()
+        form.addRow("", self._place_choice)
+
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
+        self._place_status = QLabel("")
+        self._place_status.setWordWrap(True)
+        self._place_status.setStyleSheet(muted_style())
+        status_row.addWidget(self._place_status, 1)
+        self._zone_btn = QPushButton("")
+        self._zone_btn.setAutoDefault(False)
+        self._zone_btn.clicked.connect(self._adopt_place_zone)
+        self._zone_btn.hide()
+        status_row.addWidget(self._zone_btn)
+        form.addRow("", status_row)
 
         self._ov_edit = QLineEdit(info.ortsverband)
         self._ov_edit.setPlaceholderText("Name eingeben, z. B. Aachen")
@@ -729,6 +779,173 @@ class FinalSetupPage(QWizardPage):
         self._bearbeiter_edit = QLineEdit(info.bearbeiter)
         form.addRow("Bearbeiter:", self._bearbeiter_edit)
         return box
+
+    # -- Einsatzort nachschlagen ----------------------------------------------
+
+    def initializePage(self) -> None:
+        # Auch nach „Zurück“ zur Zonenwahl: Status zur jetzt gewählten Zone zeigen bzw. erstmals suchen
+        if self._looked_up is None:
+            self._lookup_place()
+        else:
+            self._show_place_status()
+
+    def eventFilter(self, obj, event) -> bool:
+        if (
+            obj is self._einsatzort_edit
+            and event.type() == QEvent.Type.KeyPress
+            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        ):
+            self._lookup_place()
+            return True
+        return super().eventFilter(obj, event)
+
+    def _query(self) -> str:
+        return self._einsatzort_edit.text().strip()
+
+    def _on_place_edited(self, _text: str) -> None:
+        # Getippt wird erst beim Verlassen des Felds gesucht (Nominatim: keine Suche je Tastendruck)
+        self._finish_after_lookup = False
+
+    def _lookup_place(self) -> None:
+        query = self._query()
+        if self._lookup.pending() and query == self._pending_query:
+            return  # läuft schon (z. B. Feld verlassen per Klick auf „Fertig“)
+        if not self._lookup.pending() and query == self._looked_up:
+            return
+        self._places = []
+        self._looked_up = None
+        self._place_choice.hide()
+        self._zone_btn.hide()
+        if len(query) < 3:
+            self._lookup.cancel()
+            self._pending_query = None
+            self._set_status("")
+            return
+        self._set_status(f"Suche „{query}“ bei OpenStreetMap …")
+        self._pending_query = query
+        self._lookup.lookup(query)
+
+    def cancel_lookup(self) -> None:
+        """Laufende Suche verwerfen – vor dem Schließen des Assistenten."""
+        self._finish_after_lookup = False
+        self._pending_query = None
+        self._lookup.cancel()
+
+    def _set_status(self, text: str, warning: bool = False) -> None:
+        self._place_status.setText(text)
+        # Warnungen nicht grau, sondern in der Textfarbe (fett), damit sie auffallen
+        self._place_status.setStyleSheet("font-weight: bold;" if warning else muted_style())
+
+    def _on_place_found(self, query: str, results, error: str) -> None:
+        self._pending_query = None
+        if query != self._query():
+            return  # inzwischen anderer Text
+        self._looked_up = query
+        self._places = results or []
+        if error:
+            logger.warning("Einsatzort %r konnte nicht gesucht werden: %s", query, error)
+        self._place_choice.blockSignals(True)
+        self._place_choice.clear()
+        for result in self._places:
+            title, subtitle = _format_result(result)
+            self._place_choice.addItem(f"{title} – {subtitle}" if subtitle else title)
+        self._place_choice.setCurrentIndex(0 if self._places else -1)
+        self._place_choice.blockSignals(False)
+        self._place_choice.setVisible(len(self._places) > 1)
+        if error:
+            self._set_status(
+                f"OpenStreetMap nicht erreichbar ({error}) – das Setup geht trotzdem; "
+                "die Karte zeigt danach Deutschland."
+            )
+            self._zone_btn.hide()
+        else:
+            self._show_place_status()
+        if self._finish_after_lookup:
+            self._finish_after_lookup = False
+            # Passt die Zone nicht, bleibt der Assistent mit der Warnung offen; „Fertig“ erneut übernimmt sie so
+            if self._zone_mismatch() is None:
+                self.wizard().button(QWizard.WizardButton.FinishButton).click()
+
+    def selected_place(self) -> dict | None:
+        """Gewählter OSM-Treffer zum aktuellen Einsatzort, sonst None."""
+        if self._looked_up != self._query() or not self._places:
+            return None
+        index = self._place_choice.currentIndex()
+        return self._places[index] if 0 <= index < len(self._places) else None
+
+    def place_changed(self) -> bool:
+        """Einsatzort anders als beim Öffnen des Assistenten (bzw. erstmals angegeben)?"""
+        return self._query() != self._einsatzort_loaded.strip()
+
+    def _place_zone(self) -> int | None:
+        place = self.selected_place()
+        point = place_point(place) if place is not None else None
+        return min(_utm_zone(point.x()), 60) if point is not None else None
+
+    def _zone_mismatch(self) -> tuple[int, int] | None:
+        """``(Zone des Orts, gewählte Zone)``, wenn sie nicht zusammenpassen."""
+        zone = self._place_zone()
+        if zone is None:
+            return None
+        chosen = self.wizard().crs_pg.get_selected_epsg() - _ETRS89_UTM_BASE
+        return None if zone == chosen else (zone, chosen)
+
+    def _show_place_status(self, *_args) -> None:
+        self._zone_btn.hide()
+        if self._looked_up is None:
+            return
+        place = self.selected_place()
+        if place is None:
+            self._set_status(f"„{self._looked_up}“ nicht gefunden – die Karte zeigt nach dem Setup Deutschland.")
+            return
+        zone = self._place_zone()
+        text = f"Gefunden in UTM-Zone {_zone_label(zone)}"
+        bbox = place_bbox(place)
+        if bbox is not None:
+            west, east = min(_utm_zone(bbox.xMinimum()), 60), min(_utm_zone(bbox.xMaximum()), 60)
+            if west != east:
+                text += f" (das Gebiet reicht von Zone {_zone_label(west)} bis {_zone_label(east)})"
+        mismatch = self._zone_mismatch()
+        if mismatch is None:
+            text += " – passt zur gewählten Zone. Die Karte zeigt nach dem Setup diesen Ort."
+            self._set_status(text)
+            return
+        if _ETRS89_UTM_BASE + zone in UTM_ZONES.values():
+            text = f"⚠ {text}, gewählt ist aber Zone {_zone_label(mismatch[1])}."
+            self._zone_btn.setText(f"Zone {_zone_label(zone)} übernehmen")
+            self._zone_btn.show()
+        else:
+            text = (
+                f"⚠ {text} – die steht hier nicht zur Wahl. Das Koordinatensystem nach dem Setup "
+                "unten rechts in QGIS selbst einstellen."
+            )
+        self._set_status(text, warning=True)
+
+    def _adopt_place_zone(self) -> None:
+        zone = self._place_zone()
+        if zone is None:
+            return
+        crs_pg = self.wizard().crs_pg
+        label = next((lbl for lbl, epsg in UTM_ZONES.items() if epsg == _ETRS89_UTM_BASE + zone), None)
+        if label is not None:
+            crs_pg.zone_buttons[label].setChecked(True)
+        self._show_place_status()
+
+    def validatePage(self) -> bool:
+        query = self._query()
+        if self._finish_after_lookup:
+            # „Fertig“ erneut, während noch gesucht wird: nicht länger warten, Setup ohne Einsatzort-Suche beenden
+            self.cancel_lookup()
+            return True
+        if len(query) >= 3 and (query != self._looked_up or self._lookup.pending()):
+            # Direkt nach dem Tippen auf „Fertig“: erst nachschlagen, dann geht es von selbst weiter
+            # (bei abweichender Zone bleibt der Assistent mit der Warnung offen)
+            self._finish_after_lookup = True
+            self._lookup_place()
+            if self._lookup.pending():
+                self._set_status(f"Suche „{query}“ bei OpenStreetMap … – erneut „Fertig“ beendet ohne zu warten")
+            return False
+        return True
 
     def save_print_info(self) -> None:
         """Übernimmt die Angaben in die Benutzereinstellungen bzw. das Projekt."""
@@ -776,6 +993,11 @@ class SetupDialog(QWizard):
         self.addPage(self.final_setup_pg)
 
         self.start_pg.classic_btn.clicked.connect(self._on_switch_to_classic)
+
+    def done(self, result) -> None:
+        # Antwort von OpenStreetMap nicht mehr an die geschlossene Seite liefern
+        self.final_setup_pg.cancel_lookup()
+        super().done(result)
 
     def _on_switch_to_classic(self) -> None:
         self.switch_to = SETUP_MODE_CLASSIC
@@ -833,9 +1055,16 @@ class SetupDialog(QWizard):
                 continue
             add_layer_to_project(map_layer, visible=map_layer in active_layers)
 
-        # 6. Zoom to Germany if the setup is run the first time
-        if not self._plugin.action.isChecked():
-            zoom_to_germany()
+        # 6. Zoom to the Einsatzort (OpenStreetMap) – or to Germany if the setup is run the first time
+        first_run = not self._plugin.action.isChecked()
+        place = self.final_setup_pg.selected_place()
+        zoomed = False
+        if place is not None and (first_run or self.final_setup_pg.place_changed()):
+            canvas = iface.mapCanvas()
+            zoomed = zoom_to_place(canvas, place, QgsProject.instance().crs(), _PLACE_MIN_EXTENT_M)
+        if first_run:
+            if not zoomed:
+                zoom_to_germany()
             # 7. Activate the Plugin if not already done
             self._plugin.activate()
 
