@@ -46,12 +46,15 @@ from qgis.core import (
     QgsLayoutObject,
     QgsLayoutPoint,
     QgsLayoutSize,
+    QgsPointXY,
     QgsPrintLayout,
     QgsProject,
     QgsProperty,
     QgsReadWriteContext,
     QgsRectangle,
+    QgsReferencedPointXY,
     QgsSettings,
+    QgsUnitTypes,
     QgsVectorLayer,
 )
 from qgis.PyQt.QtXml import QDomDocument, QDomElement
@@ -334,10 +337,21 @@ class TemplateInfo:
     map_size_mm: tuple[float, float] | None = None  # Breite, Höhe der Hauptkarte
     canvas_extent: bool = False  # Hauptkarte trägt Toolbox-Gitter und übernimmt den Kartenausschnitt
     unit_sign: bool = False  # Platz für das taktische Zeichen der Einheit (`Taktisches Zeichen Einheit`)
+    map_crs: str = ""  # KBS der Hauptkarte laut Vorlage (authid), leer: das des Projekts
+    map_extent_width: float | None = None  # Breite ihres Ausschnitts in Karteneinheiten, ergibt den Maßstab
 
     @property
     def recommended_scale(self) -> int | None:
         return EMPFOHLENE_MASSSTAEBE.get(self.paper)
+
+
+@dataclass(frozen=True)
+class PrintArea:
+    """Was die Hauptkarte zeigen wird: Ausschnitt `extent` im KBS `crs` und Maßstab `scale`."""
+
+    extent: QgsRectangle
+    crs: QgsCoordinateReferenceSystem
+    scale: float
 
 
 _LAYOUT_ITEM_PAGE = "65638"
@@ -371,12 +385,102 @@ def _template_info(path: str, _mtime: float) -> TemplateInfo:
     unit_sign = any(i.attribute("id") == _UNIT_SIGN_ID for i in items)
     if main_map is None:
         return TemplateInfo(paper=_paper_format(page_size), unit_sign=unit_sign)
+    # Nur die eigenen Kindelemente der Karte – Gitter und Übersichtsrahmen haben eigene KBS
+    extent = main_map.firstChildElement("Extent")
+    try:
+        extent_width = float(extent.attribute("xmax")) - float(extent.attribute("xmin"))
+    except ValueError:
+        extent_width = None
+    authid = main_map.firstChildElement("crs").firstChildElement("spatialrefsys").firstChildElement("authid")
     return TemplateInfo(
         paper=_paper_format(page_size),
         map_size_mm=_size_mm(main_map.attribute("size")),
         canvas_extent=any(g.attribute("name") in GITTER_NAMEN for g in _elements(main_map, "ComposerMapGrid")),
         unit_sign=unit_sign,
+        map_crs=authid.text().strip(),
+        map_extent_width=extent_width if extent_width and extent_width > 0 else None,
     )
+
+
+def print_area(
+    info: TemplateInfo, canvas, scale: int | None = None, center: QgsReferencedPointXY | None = None
+) -> PrintArea | None:
+    """Ausschnitt der Hauptkarte, wie `load_print_template` ihn mit `canvas`, `scale` und `center` setzen wird.
+
+    Für die Vorschau im Druckvorlagen-Dialog, ohne die Vorlage zu laden. `None`, wenn er sich nicht
+    bestimmen lässt (Vorlage ohne Hauptkarte, Karte in Grad, Ausschnitt außerhalb des KBS).
+    """
+    if not info.map_size_mm or min(info.map_size_mm) <= 0:
+        return None
+    width_mm, height_mm = info.map_size_mm
+    if info.canvas_extent:
+        planned = _canvas_area(canvas, width_mm, height_mm, scale, center)
+        if planned is None:
+            return None
+        crs, center, scale = planned
+    else:
+        crs = QgsCoordinateReferenceSystem(info.map_crs) if info.map_crs else QgsProject.instance().crs()
+        if not crs.isValid() or crs.isGeographic():
+            return None
+        center = _center_in(crs, canvas, center)
+        if center is None:
+            return None
+        if not scale:
+            if info.map_extent_width is None:
+                return None
+            scale = info.map_extent_width * _meters_per_unit(crs) * 1000 / width_mm
+    return PrintArea(_rect_around(center, width_mm, height_mm, scale, _meters_per_unit(crs)), crs, scale)
+
+
+def _meters_per_unit(crs: QgsCoordinateReferenceSystem) -> float:
+    return QgsUnitTypes.fromUnitToUnitFactor(crs.mapUnits(), Qgis.DistanceUnit.Meters) or 1.0
+
+
+def _rect_around(center, width_mm: float, height_mm: float, scale: float, meters_per_unit: float) -> QgsRectangle:
+    """Rechteck um `center`, das bei `scale` eine Karte von `width_mm` × `height_mm` füllt."""
+    half_w = width_mm * scale / 1000 / meters_per_unit / 2
+    half_h = height_mm * scale / 1000 / meters_per_unit / 2
+    return QgsRectangle(center.x() - half_w, center.y() - half_h, center.x() + half_w, center.y() + half_h)
+
+
+def _center_in(crs: QgsCoordinateReferenceSystem, canvas, center: QgsReferencedPointXY | None) -> QgsPointXY | None:
+    """`center` (sonst die Mitte des Kartenfensters) im KBS `crs`; `None`, wenn nicht umrechenbar."""
+    if center is None:
+        center = QgsReferencedPointXY(canvas.extent().center(), canvas.mapSettings().destinationCrs())
+    try:
+        return QgsCoordinateTransform(center.crs(), crs, QgsProject.instance()).transform(QgsPointXY(center))
+    except Exception:  # QgsCsException außerhalb des Gültigkeitsbereichs
+        return None
+
+
+def _canvas_area(canvas, width_mm: float, height_mm: float, scale: int | None, center=None):
+    """Vorlagen mit Toolbox-Gitter: (UTM-KBS, Mitte, Maßstab) für den Ausschnitt des Kartenfensters.
+
+    Ohne `scale` wird der Ausschnitt ganz gezeigt und der Maßstab auf einen gängigen aufgerundet, damit die
+    Maschenweite des Gitters passt. Mit `center` (auf der Karte gewählt) liegt die Mitte dort, in deren
+    UTM-Zone. `None`, wenn sich der Ausschnitt nicht nach UTM umrechnen lässt.
+    """
+    canvas_crs = canvas.mapSettings().destinationCrs()
+    try:
+        if center is not None:
+            utm = _utm_crs(QgsRectangle(QgsPointXY(center), QgsPointXY(center)), center.crs())
+        else:
+            utm = _utm_crs(canvas.extent(), canvas_crs)
+        extent = QgsCoordinateTransform(canvas_crs, utm, QgsProject.instance()).transformBoundingBox(canvas.extent())
+    except Exception as e:  # QgsCsException bei Ausschnitten außerhalb des Gültigkeitsbereichs
+        logger.debug("Kartenausschnitt nicht nach UTM umrechenbar: %s", e)
+        return None
+    if extent.isEmpty():
+        return None
+    if not scale:
+        # Wie QgsLayoutItemMap.zoomToExtent: ganz zeigen, die knappere Seite gibt den Maßstab vor
+        width_m = max(extent.width(), extent.height() * width_mm / height_mm)
+        fitted = width_m * 1000 / width_mm
+        scale = next((s for s in _STANDARD_SCALES if s >= fitted), fitted)
+    point = QgsPointXY(extent.center()) if center is None else _center_in(utm, canvas, center)
+    if point is None:
+        return None
+    return utm, point, scale
 
 
 def _xml_root(path: str) -> QDomElement:
@@ -418,14 +522,20 @@ def _paper_format(size_mm: tuple[float, float] | None) -> str | None:
 
 
 def load_print_template(
-    path: str, info: PrintInfo, assets_dir: str, canvas=None, scale: int | None = None
+    path: str,
+    info: PrintInfo,
+    assets_dir: str,
+    canvas=None,
+    scale: int | None = None,
+    center: QgsReferencedPointXY | None = None,
 ) -> QgsPrintLayout:
     """Lädt `path` als neues Layout und wendet `info` an. Wirft `ValueError` bei Fehlern.
 
     Mit `canvas` übernehmen Vorlagen mit UTMREF-/LONLAT-Gitter dessen Kartenausschnitt,
     alle übrigen (z. B. THW-Leitung) werden auf dessen Mitte zentriert.
     Mit `scale` erhält die Hauptkarte diesen Maßstab (um ihre Mitte), statt ihn aus dem
-    Kartenausschnitt bzw. der Vorlage zu übernehmen.
+    Kartenausschnitt bzw. der Vorlage zu übernehmen. Mit `center` (auf der Karte gewählt) liegt
+    die Mitte dort statt in der Mitte des Kartenfensters.
     """
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -449,8 +559,8 @@ def load_print_template(
     _apply_unit_sign(layout, info.einheit_zeichen, assets_dir)
     _apply_grid(layout, info.gitter)
     if canvas is not None:
-        _apply_canvas_view(layout, canvas)
-    if scale:
+        _apply_canvas_view(layout, canvas, scale, center)
+    elif scale:
         _apply_scale(layout, scale)
     _apply_thw_grid_interval(layout)
     _apply_mgrs_label_offset(layout)
@@ -577,50 +687,46 @@ def _utm_crs(extent, crs) -> QgsCoordinateReferenceSystem:
     return QgsCoordinateReferenceSystem(f"EPSG:{(32600 if center.y() >= 0 else 32700) + zone}")
 
 
-def _apply_canvas_view(layout: QgsPrintLayout, canvas) -> None:
+def _apply_canvas_view(layout: QgsPrintLayout, canvas, scale: int | None = None, center=None) -> None:
     """Kartenausschnitt des Hauptfensters in die Hauptkarte übernehmen, in dessen UTM-Zone.
 
     Die Karte ist auch mit Lon/Lat-Gitter UTM-projiziert, damit der Maßstab stimmt.
-    Vorlagen ohne Toolbox-Gitter (THW-Leitung, eigene) behalten Maßstab und KBS und
-    werden nur auf die Mitte des Hauptfensters zentriert.
+    Vorlagen ohne Toolbox-Gitter (THW-Leitung, eigene) behalten KBS und – ohne `scale` – den
+    Maßstab und werden nur auf die Mitte des Hauptfensters zentriert. Die Vorschau im Dialog
+    (`print_area`) rechnet genauso.
     """
     maps = _items_of_type(layout, QgsLayoutItemMap)
     main_map = next((m for m in maps if m.id() == _MAIN_MAP_ID), None)
     grids = _template_grids(main_map) if main_map is not None else {}
     if not grids:
-        _center_maps(maps, canvas)
+        _center_maps(maps, canvas, center)
+        if scale:
+            _apply_scale(layout, scale)
         return
 
-    canvas_crs = canvas.mapSettings().destinationCrs()
-    try:
-        utm = _utm_crs(canvas.extent(), canvas_crs)
-        extent = QgsCoordinateTransform(canvas_crs, utm, QgsProject.instance()).transformBoundingBox(canvas.extent())
-    except Exception as e:  # QgsCsException bei Ausschnitten außerhalb des Gültigkeitsbereichs
-        logger.warning("Kartenausschnitt konnte nicht übernommen werden: %s", e)
+    width_mm, height_mm = main_map.rect().width(), main_map.rect().height()
+    planned = _canvas_area(canvas, width_mm, height_mm, scale, center) if width_mm > 0 and height_mm > 0 else None
+    if planned is None:
+        logger.warning("Kartenausschnitt konnte nicht übernommen werden")
         return
+    utm, center, scale = planned
 
     for map_item in maps:
         map_item.setCrs(utm)
     if GITTER_UTMREF in grids:
         grids[GITTER_UTMREF].setCrs(utm)
 
-    main_map.zoomToExtent(extent)
-    # Auf einen gängigen Kartenmaßstab aufrunden, damit die Maschenweite des Gitters passt
-    scale = next((s for s in _STANDARD_SCALES if s >= main_map.scale()), None)
-    if scale:
-        main_map.setScale(scale)
+    main_map.zoomToExtent(_rect_around(center, width_mm, height_mm, scale, _meters_per_unit(utm)))
+    main_map.setScale(scale)
 
 
-def _center_maps(maps: list, canvas) -> None:
-    """Alle Karten (auch die Übersichten, deren Rahmen die Hauptkarte zeigt) auf die
+def _center_maps(maps: list, canvas, center: QgsReferencedPointXY | None = None) -> None:
+    """Alle Karten (auch die Übersichten, deren Rahmen die Hauptkarte zeigt) auf `center` bzw. die
     Mitte des Hauptfensters schieben, jede in ihrem eigenen KBS und Maßstab."""
-    canvas_crs = canvas.mapSettings().destinationCrs()
-    center = canvas.extent().center()
     for map_item in maps:
-        try:
-            c = QgsCoordinateTransform(canvas_crs, map_item.crs(), QgsProject.instance()).transform(center)
-        except Exception as e:  # QgsCsException außerhalb des Gültigkeitsbereichs des KBS
-            logger.warning("Karte %s konnte nicht zentriert werden: %s", map_item.id(), e)
+        c = _center_in(map_item.crs(), canvas, center)
+        if c is None:
+            logger.warning("Karte %s konnte nicht zentriert werden", map_item.id())
             continue
         extent = map_item.extent()
         half_w, half_h = extent.width() / 2, extent.height() / 2

@@ -27,6 +27,7 @@ from qgis.core import (
     QgsMapLayer,
     QgsMapLayerLegendUtils,
     QgsMarkerSymbol,
+    QgsMarkerSymbolLayer,
     QgsPrintLayout,
     QgsProject,
     QgsProperty,
@@ -367,12 +368,17 @@ def _limit_marker_size(model, node_layer, size_mm: float) -> None:
         model.refreshLayerLegend(node_layer)
 
 
+def _marker_layers(symbol) -> list:
+    """Ebenen mit eigener Größe; z. B. Geometrie-Generatoren haben keine und bleiben unberührt."""
+    return [sl for sl in symbol.symbolLayers() if isinstance(sl, QgsMarkerSymbolLayer)]
+
+
 def _scale_dependent_or_large(symbol, size_mm: float) -> bool:
-    for symbol_layer in symbol.symbolLayers():
+    for symbol_layer in _marker_layers(symbol):
         size_property = symbol_layer.dataDefinedProperties().property(QgsSymbolLayer.Property.Size)
         if size_property.isActive():
             return True
-        unit = symbol_layer.sizeUnit() if hasattr(symbol_layer, "sizeUnit") else Qgis.RenderUnit.Millimeters
+        unit = symbol_layer.sizeUnit()
         if unit in (Qgis.RenderUnit.MapUnits, Qgis.RenderUnit.MetersInMapUnits):
             return True
         if unit == Qgis.RenderUnit.Millimeters and symbol_layer.size() > size_mm:
@@ -384,10 +390,9 @@ def _fixed_size_symbol(symbol, size_mm: float):
     """Symbol mit `size_mm` für die größte Ebene, die anderen im selben Verhältnis; ohne Größe per Ausdruck."""
     sym = symbol.clone()
     sym.setDataDefinedSize(QgsProperty())
-    largest = max((sl.size() for sl in sym.symbolLayers() if hasattr(sl, "setSize")), default=0.0)
-    for symbol_layer in sym.symbolLayers():
-        if not hasattr(symbol_layer, "setSize"):
-            continue
+    layers = _marker_layers(sym)
+    largest = max((sl.size() for sl in layers), default=0.0)
+    for symbol_layer in layers:
         symbol_layer.setDataDefinedProperty(QgsSymbolLayer.Property.Size, QgsProperty())
         symbol_layer.setSize(size_mm * (symbol_layer.size() / largest if largest > 0 else 1.0))
         symbol_layer.setSizeUnit(Qgis.RenderUnit.Millimeters)

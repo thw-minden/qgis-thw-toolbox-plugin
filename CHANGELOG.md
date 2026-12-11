@@ -9,6 +9,7 @@
 - **Linienart für Linien und Pfeile**: In der Gestaltung lässt sich die Linie wie der Rand eines Gebiets durchgezogen, gestrichelt oder gepunktet darstellen (auch in Legende und Vorschau); ältere Linien bleiben durchgezogen
 
 ### Geändert
+- **Druckvorlagen-Dialog**: „Automatisch“ nennt den Maßstab; der Druckausschnitt ist im Kartenfenster rot umrandet und lässt sich mit „Ausschnitt auf Karte anpassen“ verschieben
 - **THW-Druckvorlagen**: Vorauswahl „THW A4 quer“, Maßstäbe bis 1 : 500 000, Bildmitte auch als UTMREF, Übersichtskarten 100- und 15-fach
 - **Ebenen-Ansicht**: Die Gruppe „Objektplanung“ und ihre Layer werden eingeklappt angelegt
 
