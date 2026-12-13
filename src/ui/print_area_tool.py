@@ -6,7 +6,7 @@ Verschieben und Zoomen der Karte (Mausrad, mittlere Taste, Leertaste) bleiben m√
 
 from collections.abc import Callable
 
-from qgis.core import QgsGeometry, QgsReferencedPointXY
+from qgis.core import Qgis, QgsGeometry, QgsReferencedPointXY
 from qgis.gui import QgsMapTool, QgsRubberBand
 from qgis.PyQt.QtCore import Qt, QTimer, pyqtSignal
 
@@ -37,7 +37,7 @@ class PrintAreaTool(QgsMapTool):
         try:
             self._frame.setToGeometry(QgsGeometry.fromRect(area.extent).densifyByCount(20), area.crs)
         except Exception:  # QgsCsException: Ausschnitt nicht ins KBS des Kartenfensters umrechenbar
-            pass
+            self._frame.reset(Qgis.GeometryType.Polygon)
 
     def canvasPressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:

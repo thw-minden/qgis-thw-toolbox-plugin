@@ -54,3 +54,38 @@ jobs:
       - name: Run ruff format check
         if: ${{ !cancelled() }}
         run: ruff format --check --diff
+
+      # Same checks as scripts/release.py: plugins.qgis.org blocks versions with Bandit or
+      # detect-secrets findings. They scan only what ends up in the plugin ZIP
+      # (git archive respects .gitattributes).
+      - name: Extract plugin contents
+        id: extract
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/plugin"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/plugin"
+
+      - name: Run Bandit security check
+        if: ${{ !cancelled() && steps.extract.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}/plugin
+        run: bandit -r . -q -f custom --msg-template "::error file={relpath},line={line},title=Bandit {test_id}::{msg}"
+
+      - name: Run detect-secrets
+        if: ${{ !cancelled() && steps.extract.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}/plugin
+        run: |
+          # detect-secrets exits with 0 even if it finds something
+          detect-secrets scan --all-files . > "$RUNNER_TEMP/secrets.json"
+          jq -r '.results[][] | "::error file=\(.filename),line=\(.line_number),title=Possible secret::\(.type)"' "$RUNNER_TEMP/secrets.json"
+          jq -e '.results == {}' "$RUNNER_TEMP/secrets.json" > /dev/null
+
+      - name: Run Flake8
+        if: ${{ !cancelled() && steps.extract.outcome == 'success' }}
+        shell: bash
+        working-directory: ${{ runner.temp }}/plugin
+        run: |
+          # .flake8 is not part of the ZIP, so use the one from the repository
+          flake8 . --config "$GITHUB_WORKSPACE/.flake8" \
+            --format '::error file=%(path)s,line=%(row)d,col=%(col)d,title=Flake8 %(code)s::%(text)s' \
+            | sed 's|file=\./|file=|'

@@ -4,6 +4,7 @@ Aufruf aus dem Plugin-Ordner (normales Python reicht, QGIS ist nicht nötig):
 
     python scripts/release.py           # prüfen und dist/qgisthwplugin-<version>.zip bauen
     python scripts/release.py --bump    # nächste freie Patch-Version in metadata.txt eintragen
+    python scripts/release.py --skip-published   # für die CI: vorhandene Version ist kein Fehler
 
 Das ZIP entsteht mit ``git archive`` aus dem letzten Commit, damit es genau dem Stand im Repository
 entspricht; ``.gitattributes`` hält Entwicklungsdateien heraus. Vorher wird geprüft:
@@ -47,6 +48,10 @@ _CHECK_PAUSE = 5
 
 class ReleaseError(Exception):
     pass
+
+
+class VersionTakenError(ReleaseError):
+    """Die Version gibt es auf plugins.qgis.org schon."""
 
 
 def git(*args: str) -> str:
@@ -131,7 +136,7 @@ def check_sources() -> str:
     if exists is None:
         raise ReleaseError("plugins.qgis.org nicht erreichbar – ob die Version frei ist, bleibt offen")
     if exists:
-        raise ReleaseError(
+        raise VersionTakenError(
             f"Version {version} gibt es auf plugins.qgis.org schon (auch blockierte zählen). "
             "Mit --bump die nächste freie eintragen."
         )
@@ -205,6 +210,9 @@ def main() -> int:
     sys.stdout.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bump", action="store_true", help="nächste freie Patch-Version eintragen")
+    parser.add_argument(
+        "--skip-published", action="store_true", help="ohne Fehler enden, wenn es die Version schon gibt (für die CI)"
+    )
     args = parser.parse_args()
     try:
         if args.bump:
@@ -214,6 +222,9 @@ def main() -> int:
         print(f"Version {version} ist auf plugins.qgis.org frei.")
         target = build(version)
         scan(target)
+    except VersionTakenError as e:
+        print(f"{'ÜBERSPRUNGEN' if args.skip_published else 'ABBRUCH'}: {e}")
+        return 0 if args.skip_published else 1
     except ReleaseError as e:
         print(f"ABBRUCH: {e}")
         return 1
