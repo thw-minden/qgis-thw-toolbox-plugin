@@ -8,3 +8,4 @@
 /requirements-dev.txt export-ignore
 /IDEEN.md export-ignore
 /scripts export-ignore
+/.flake8 export-ignore

@@ -6,13 +6,15 @@ import urllib.request
 from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
+    QgsNetworkAccessManager,
     QgsPointXY,
     QgsProject,
     QgsRectangle,
 )
 from qgis.gui import QgsVertexMarker
-from qgis.PyQt.QtCore import QObject, QSize, Qt, QThread, QTimer, pyqtSignal
+from qgis.PyQt.QtCore import QObject, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from qgis.PyQt.QtGui import QColor, QFont
+from qgis.PyQt.QtNetwork import QNetworkReply, QNetworkRequest
 from qgis.PyQt.QtWidgets import (
     QApplication,
     QDialog,
@@ -35,6 +37,9 @@ _USER_AGENT = "QGIS-THW-Toolbox-Plugin/1.0 (https://github.com/thw-minden/qgis-t
 _REQUEST_TIMEOUT = 10
 _MIN_QUERY_LEN = 3
 _COUNTRY_CODES = "de,at,ch"
+# Einsatzort im Setup: ohne Antwort nach dieser Zeit aufgeben (ohne Netz hinge die Anfrage sonst bis zum
+# QGIS-Netzwerk-Timeout, standardmäßig 60 s)
+PLACE_LOOKUP_TIMEOUT_MS = 4000
 # Sprung zu einer eingegebenen Koordinate: mindestens so nah heranzoomen
 _COORDINATE_SCALE = 10000
 
@@ -123,6 +128,120 @@ class _SearchWorker(QObject):
             self.finished.emit(self._query, None, last_error)
             return
         self.finished.emit(self._query, merged, "")
+
+
+class PlaceLookup(QObject):
+    """Einen Ort bei Nominatim nachschlagen, ohne die Oberfläche zu blockieren.
+
+    Läuft über das QGIS-Netzwerk (Proxy-Einstellungen gelten). Eine neue Anfrage verwirft die laufende.
+    ``finished(query, results-or-None, error-message)``; Treffer nach Relevanz sortiert.
+    """
+
+    finished = pyqtSignal(str, object, str)
+
+    def __init__(self, parent=None, limit: int = 5, timeout_ms: int = PLACE_LOOKUP_TIMEOUT_MS):
+        super().__init__(parent)
+        self._limit = limit
+        self._reply = None
+        self._timed_out = False
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(timeout_ms)
+        self._timer.timeout.connect(self._on_timeout)
+
+    def lookup(self, query: str) -> None:
+        self.cancel()
+        params = {
+            "q": query,
+            "format": "json",
+            "limit": str(self._limit),
+            "addressdetails": "1",
+            "accept-language": "de",
+            "countrycodes": _COUNTRY_CODES,
+        }
+        request = QNetworkRequest(QUrl(f"{_NOMINATIM_URL}?{urllib.parse.urlencode(params)}"))
+        request.setRawHeader(b"User-Agent", _USER_AGENT.encode())
+        request.setRawHeader(b"Accept", b"application/json")
+        self._timed_out = False
+        reply = QgsNetworkAccessManager.instance().get(request)
+        self._reply = reply
+        reply.finished.connect(lambda: self._on_finished(query, reply))
+        self._timer.start()
+
+    def pending(self) -> bool:
+        return self._reply is not None
+
+    def cancel(self) -> None:
+        self._timer.stop()
+        reply, self._reply = self._reply, None
+        if reply is not None:
+            reply.abort()
+            reply.deleteLater()
+
+    def _on_timeout(self) -> None:
+        # Abbrechen liefert finished() mit Fehler – _on_finished meldet dann die Zeitüberschreitung
+        if self._reply is not None:
+            self._timed_out = True
+            self._reply.abort()
+
+    def _on_finished(self, query: str, reply) -> None:
+        if reply is not self._reply:
+            return  # abgebrochen oder überholt
+        self._reply = None
+        self._timer.stop()
+        reply.deleteLater()
+        if self._timed_out:
+            self.finished.emit(query, None, "keine Antwort (Zeitüberschreitung)")
+            return
+        if reply.error() != QNetworkReply.NetworkError.NoError:
+            self.finished.emit(query, None, reply.errorString())
+            return
+        try:
+            data = json.loads(bytes(reply.readAll()).decode("utf-8"))
+        except ValueError as exc:
+            self.finished.emit(query, None, str(exc))
+            return
+        self.finished.emit(query, data if isinstance(data, list) else [], "")
+
+
+def place_point(result) -> QgsPointXY | None:
+    """Mittelpunkt eines Nominatim-Treffers (WGS 84)."""
+    try:
+        return QgsPointXY(float(result["lon"]), float(result["lat"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def place_bbox(result) -> QgsRectangle | None:
+    """Umgebendes Rechteck eines Nominatim-Treffers (WGS 84), falls geliefert."""
+    bbox = result.get("boundingbox")
+    if not bbox or len(bbox) != 4:
+        return None
+    try:
+        south, north, west, east = (float(b) for b in bbox)
+    except (TypeError, ValueError):
+        return None
+    return QgsRectangle(west, south, east, north)
+
+
+def zoom_to_place(canvas, result, crs: QgsCoordinateReferenceSystem, min_size: float = 0.0) -> bool:
+    """Kartenausschnitt auf einen Nominatim-Treffer setzen.
+
+    Mindestens ``min_size`` breit und hoch (Einheiten von ``crs``), damit eine Adresse nicht formatfüllend erscheint.
+    """
+    point = place_point(result)
+    if point is None:
+        return False
+    transform = QgsCoordinateTransform(WGS84, crs, QgsProject.instance())
+    center = transform.transform(point)
+    bbox = place_bbox(result)
+    extent = transform.transformBoundingBox(bbox) if bbox is not None else QgsRectangle(center, center)
+    half_w = max(extent.width(), min_size) / 2.0
+    half_h = max(extent.height(), min_size) / 2.0
+    mid = extent.center() if bbox is not None else center
+    canvas.setExtent(QgsRectangle(mid.x() - half_w, mid.y() - half_h, mid.x() + half_w, mid.y() + half_h))
+    canvas.refresh()
+    return True
 
 
 _TITLE_ROLE = Qt.ItemDataRole.UserRole + 1

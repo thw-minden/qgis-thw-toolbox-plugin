@@ -14,7 +14,7 @@ import math
 import os
 from dataclasses import dataclass
 
-from qgis.core import QgsLayoutExporter, QgsPrintLayout, QgsUnitTypes
+from qgis.core import Qgis, QgsLayoutExporter, QgsPrintLayout
 from qgis.PyQt.QtCore import QMarginsF, QRectF, Qt
 from qgis.PyQt.QtGui import QColor, QPageLayout, QPageSize, QPainter, QPdfWriter, QPen
 from qgis.PyQt.QtWidgets import QAction, QFileDialog, QMessageBox
@@ -83,7 +83,7 @@ def export_tiled_pdf(
     """Schreibt die erste Seite von `layout` als mehrseitiges A4-PDF, gibt die Blattzahl zurück."""
     page = layout.pageCollection().page(0)
     size = layout.convertToLayoutUnits(page.pageSize())
-    to_mm = layout.convertFromLayoutUnits(1, QgsUnitTypes.LayoutUnit.LayoutMillimeters).length()
+    to_mm = layout.convertFromLayoutUnits(1, Qgis.LayoutUnit.Millimeters).length()
     plan = plan_tiles(size.width() * to_mm, size.height() * to_mm, margin, overlap)
 
     writer = QPdfWriter(path)
@@ -147,7 +147,7 @@ def _export_from_designer(designer) -> None:
     parent = designer.window()
     page = layout.pageCollection().page(0)
     size = layout.convertToLayoutUnits(page.pageSize())
-    to_mm = layout.convertFromLayoutUnits(1, QgsUnitTypes.LayoutUnit.LayoutMillimeters).length()
+    to_mm = layout.convertFromLayoutUnits(1, Qgis.LayoutUnit.Millimeters).length()
     plan = plan_tiles(size.width() * to_mm, size.height() * to_mm)
 
     default = os.path.join(os.path.expanduser("~"), f"{layout.name()}_A4.pdf")

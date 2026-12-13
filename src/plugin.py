@@ -102,6 +102,7 @@ class THWToolboxPlugin:
         # Details zur Auswahl (Zeichen, Objekte, Mehrfachauswahl) – für Toolbox und Objektplanung gemeinsam
         self.details = None
         self._details_timer = None
+        self._template_dialog = None  # Druckvorlagen-Dialog, solange er offen ist
         # Tab, der vor dem automatischen Aufdecken der Details vorn lag – kommt beim Abwählen zurück
         self._details_front_before = None
         # Zuletzt vorn liegender Tab von Symbolpalette bzw. Objektplanung – Ersatz, wenn nichts gemerkt ist
@@ -296,6 +297,9 @@ class THWToolboxPlugin:
             logger.exception("Stil-Rehydrate fehlgeschlagen")
 
     def unload(self):
+        if self._template_dialog is not None:
+            self._template_dialog.done(0)  # entfernt auch Rahmen und Kartenwerkzeug des Druckausschnitts
+
         # Plugin deaktivieren falls aktiv
         if self.action and self.action.isChecked():
             self.deactivate()
@@ -1202,7 +1206,22 @@ class THWToolboxPlugin:
         self._designer_actions.append(add_legend_action(designer))
 
     def _open_template_dialog(self):
-        TemplateDialog(self.plugin_dir, self.iface.mainWindow()).exec()
+        # open() statt exec(): modal, aber ohne eigene Ereignisschleife – der Dialog blendet sich zum Anpassen
+        # des Ausschnitts auf der Karte aus, was exec() beenden würde
+        if self._template_dialog is not None:
+            if self._template_dialog.isVisible():
+                self._template_dialog.raise_()
+                self._template_dialog.activateWindow()
+            return
+        dialog = TemplateDialog(self.plugin_dir, self.iface.mainWindow())
+        dialog.finished.connect(self._on_template_dialog_finished)
+        self._template_dialog = dialog
+        dialog.open()
+
+    def _on_template_dialog_finished(self, _result: int):
+        if self._template_dialog is not None:
+            self._template_dialog.deleteLater()
+            self._template_dialog = None
 
     def _hook_marker_history(self):
         """Taktische Zeichen in die Rückgängig-Historie der Objektplanung aufnehmen."""

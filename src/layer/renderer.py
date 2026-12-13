@@ -3,6 +3,7 @@ import os
 from functools import lru_cache
 
 from qgis.core import (
+    Qgis,
     QgsCategorizedSymbolRenderer,
     QgsMapUnitScale,
     QgsMarkerSymbol,
@@ -11,7 +12,6 @@ from qgis.core import (
     QgsSimpleMarkerSymbolLayer,
     QgsSingleSymbolRenderer,
     QgsSvgMarkerSymbolLayer,
-    QgsUnitTypes,
     QgsVectorLayer,
 )
 from qgis.PyQt.QtCore import QPointF, Qt
@@ -29,12 +29,12 @@ SVG_BASE64_PREFIX = "base64:"
 # 0=left/top, 1=center, 2=right/bottom — matches OriginPointWidget convention
 _H_ANCHOR = {
     0: QgsMarkerSymbolLayer.HorizontalAnchorPoint.Left,
-    1: QgsMarkerSymbolLayer.HorizontalAnchorPoint.HCenter,
+    1: Qgis.HorizontalAnchorPoint.Center,
     2: QgsMarkerSymbolLayer.HorizontalAnchorPoint.Right,
 }
 _V_ANCHOR = {
     0: QgsMarkerSymbolLayer.VerticalAnchorPoint.Top,
-    1: QgsMarkerSymbolLayer.VerticalAnchorPoint.VCenter,
+    1: Qgis.VerticalAnchorPoint.Center,
     2: QgsMarkerSymbolLayer.VerticalAnchorPoint.Bottom,
 }
 _SHAPE = QgsSimpleMarkerSymbolLayer.Shape
@@ -57,14 +57,14 @@ _V_SHIFT = {
 }
 
 
-def size_unit(scale_with_map) -> QgsUnitTypes.RenderUnit:
+def size_unit(scale_with_map) -> Qgis.RenderUnit:
     """Render unit of a feature's `size`, derived from its `scale_with_map` attribute.
 
     The stored flag is historically inverted and kept that way so existing
     GeoPackages render unchanged: True = millimetres (constant size on screen),
     False = map units (the symbol grows and shrinks with the map).
     """
-    return QgsUnitTypes.RenderUnit.RenderMillimeters if scale_with_map else QgsUnitTypes.RenderUnit.RenderMapUnits
+    return Qgis.RenderUnit.Millimeters if scale_with_map else Qgis.RenderUnit.MapUnits
 
 
 def scale_limits(feat) -> QgsMapUnitScale:
@@ -313,8 +313,8 @@ def _build_feature_symbol(
         bg_layer.setSizeMapUnitScale(limits)
         bg_layer.setOffsetMapUnitScale(limits)
 
-    h = _H_ANCHOR.get(origin_x, QgsMarkerSymbolLayer.HorizontalAnchorPoint.HCenter)
-    v = _V_ANCHOR.get(origin_y, QgsMarkerSymbolLayer.VerticalAnchorPoint.VCenter)
+    h = _H_ANCHOR.get(origin_x, Qgis.HorizontalAnchorPoint.Center)
+    v = _V_ANCHOR.get(origin_y, Qgis.VerticalAnchorPoint.Center)
     svg_layer.setHorizontalAnchorPoint(h)
     svg_layer.setVerticalAnchorPoint(v)
     if bg_layer is not None:
@@ -339,7 +339,7 @@ def _background_layer(background: Background, size: float, unit) -> QgsSimpleMar
     if background.stroke:
         layer.setStrokeColor(QColor(background.stroke))
         layer.setStrokeWidth(_BG_STROKE_MM)
-        layer.setStrokeWidthUnit(QgsUnitTypes.RenderUnit.RenderMillimeters)
+        layer.setStrokeWidthUnit(Qgis.RenderUnit.Millimeters)
     else:
         layer.setStrokeStyle(Qt.PenStyle.NoPen)
     layer.setSizeUnit(unit)

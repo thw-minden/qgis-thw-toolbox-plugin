@@ -37,7 +37,7 @@ PACKAGE = "qgisthwplugin"
 VERSION_URL = "https://plugins.qgis.org/plugins/" + PACKAGE + "/version/{}/"
 DIST_DIR = os.path.join(ROOT, "dist")
 # Gehört nicht ins ZIP; fehlt eins davon nicht, stimmt .gitattributes nicht
-_UNWANTED = ("/tmp/", "__pycache__", ".pyc", "/.git/", "/.claude/", ".log", "preview.gif")
+_UNWANTED = ("/tmp/", "__pycache__", ".pyc", "/.git/", "/.claude/", ".log", "preview.gif", "/.flake8")
 # plugins.qgis.org antwortet teils erst nach über 20 s oder setzt ganz aus:
 # Wartezeit je Versuch (Sekunden), Zahl der Versuche, Pause dazwischen (Sekunden)
 _CHECK_TIMEOUT = 60
@@ -153,8 +153,6 @@ def build(version: str) -> str:
         unwanted = [n for n in names if any(u in n for u in _UNWANTED)]
         if unwanted:
             raise ReleaseError(f"Gehört nicht ins ZIP: {unwanted[:5]}")
-        if f"{PACKAGE}/.flake8" not in names:
-            raise ReleaseError(".flake8 fehlt im ZIP (der Scan von plugins.qgis.org liest sie)")
     print(f"ZIP: {target} ({os.path.getsize(target) / 1e6:.1f} MB, {len(names)} Einträge)")
     return target
 
@@ -196,7 +194,8 @@ def scan(target: str) -> None:
             raise ReleaseError("detect-secrets: mögliche Zugangsdaten im ZIP")
         print("detect-secrets: keine Funde")
 
-        result = _tool("flake8", [".", "--count"], root)
+        # .flake8 ist nicht im ZIP, daher die Regeln aus dem Repo
+        result = _tool("flake8", [".", "--count", "--config", os.path.join(ROOT, ".flake8")], root)
         if result is not None:
             count = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else "0"
             print(f"Flake8: {count} Hinweis(e) (blockiert nicht)")

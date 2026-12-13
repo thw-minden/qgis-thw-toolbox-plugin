@@ -1753,10 +1753,18 @@ class PlanningController(QObject):
 
     def snap_target(self, map_point: QgsPointXY, tolerance: float, target_crs) -> QgsPointXY | None:
         """Nächster Stromerzeuger, Verteiler, Leuchte bzw. nächstes Leitungsende im Fangradius (in ``target_crs``)."""
+        return self._nearest_point((*POINT_ROLES, ROLE_CABLES), map_point, tolerance, target_crs)
+
+    def shape_snap_target(self, map_point: QgsPointXY, tolerance: float) -> QgsPointXY | None:
+        """Nächster gesetzter Punkt im Fangradius (Canvas-CRS): Eckpunkte von Gebieten und Linien rasten dort ein."""
+        return self._nearest_point((ROLE_POINTS,), map_point, tolerance, self.canvas.mapSettings().destinationCrs())
+
+    def _nearest_point(self, roles, map_point: QgsPointXY, tolerance: float, target_crs) -> QgsPointXY | None:
+        """Nächster Punkt der ``roles`` im Fangradius um ``map_point`` (Canvas-CRS), umgerechnet nach ``target_crs``."""
         canvas_crs = self.canvas.mapSettings().destinationCrs()
         project = QgsProject.instance()
         best, best_d = None, tolerance
-        for role in (*POINT_ROLES, ROLE_CABLES):
+        for role in roles:
             layer = self.layers.layer(role)
             if layer is None:
                 continue
@@ -1894,6 +1902,8 @@ def _connection_points_of(geom: QgsGeometry, role: str) -> list[QgsPointXY]:
     if role == ROLE_CABLES:
         line = geom.asMultiPolyline()[0] if geom.isMultipart() else geom.asPolyline()
         return [line[0], line[-1]] if line else []
+    if geom.isMultipart():
+        return list(geom.asMultiPoint())
     return [geom.asPoint()]
 
 

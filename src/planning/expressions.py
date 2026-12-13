@@ -31,17 +31,19 @@ def meters_text_expr(value_expr: str) -> str:
     )
 
 
-def utmref_expr(point_expr: str) -> str:
+def utmref_expr(point_expr: str, crs_expr: str = "@layer_crs") -> str:
     """UTMREF wie ``util.coordinates.to_mgrs``, z. B. ``32U MC 94254 93123`` bei 1 m.
+
+    ``point_expr`` liegt im KBS ``crs_expr`` (Standard: das des Layers; in Drucklayouts z. B. das der Karte).
 
     Die Genauigkeit kommt aus der Projektvariable ``@thw_utmref_aufloesung``: 10 m → 4 Stellen,
     1 m → 5, 0,1 m → 6 je Rechts- und Hochwert; abgeschnitten, nicht gerundet.
     """
     cols = ", ".join(f"'{c}'" for c in COL_SETS)
     return (
-        f"with_variable('_ll', transform({point_expr}, @layer_crs, 'EPSG:4326'), "
+        f"with_variable('_ll', transform({point_expr}, {crs_expr}, 'EPSG:4326'), "
         "with_variable('_zone', min(floor((x(@_ll) + 180) / 6) + 1, 60), "
-        f"with_variable('_utm', transform({point_expr}, @layer_crs, "
+        f"with_variable('_utm', transform({point_expr}, {crs_expr}, "
         "'EPSG:' || to_string(if(y(@_ll) >= 0, 32600, 32700) + @_zone)), "
         "with_variable('_e', round(x(@_utm), 3), "
         "with_variable('_n', round(y(@_utm), 3), "

@@ -19,7 +19,6 @@ from qgis.core import (
     QgsSymbolLayer,
     QgsTextBufferSettings,
     QgsTextFormat,
-    QgsUnitTypes,
     QgsVectorFileWriter,
     QgsVectorLayer,
     QgsVectorLayerSimpleLabeling,
@@ -101,7 +100,7 @@ def _dienststellen_renderer(plugin_dir: str) -> QgsRuleBasedRenderer:
         symbol = QgsMarkerSymbol.createSimple({})
         svg_layer = QgsSvgMarkerSymbolLayer(_embedded_svg(os.path.join(plugin_dir, "svgs", "THW_Gebäude", svg_name)))
         svg_layer.setDataDefinedProperty(QgsSymbolLayer.Property.Size, QgsProperty.fromExpression(_SIZE_EXPR))
-        svg_layer.setSizeUnit(QgsUnitTypes.RenderUnit.RenderMapUnits)
+        svg_layer.setSizeUnit(Qgis.RenderUnit.MapUnits)
         symbol.changeSymbolLayer(0, svg_layer)
         rule = QgsRuleBasedRenderer.Rule(symbol=symbol, filterExp=f"""\"title\" ILIKE '%{key}%'""", label=key)
         root_rule.appendChild(rule)
@@ -137,7 +136,7 @@ def setup_thw_dienststellen(label: str) -> QgsVectorLayer:
     label_settings = QgsPalLayerSettings()
     text_format = QgsTextFormat()
     text_format.setSize(8)
-    text_format.setSizeUnit(Qgis.RenderUnit.RenderMapUnits)
+    text_format.setSizeUnit(Qgis.RenderUnit.MapUnits)
     text_format.setColor(QColor("black"))
     font = text_format.font()
     font.setBold(True)
@@ -146,7 +145,7 @@ def setup_thw_dienststellen(label: str) -> QgsVectorLayer:
     buffer_settings = QgsTextBufferSettings()
     buffer_settings.setEnabled(True)
     buffer_settings.setSize(1)
-    buffer_settings.setSizeUnit(Qgis.RenderUnit.RenderMapUnits)
+    buffer_settings.setSizeUnit(Qgis.RenderUnit.MapUnits)
     buffer_settings.setColor(QColor("white"))
     text_format.setBuffer(buffer_settings)
 
@@ -166,7 +165,7 @@ def setup_thw_dienststellen(label: str) -> QgsVectorLayer:
     try:
         # Offset-Werte in Points , Abstand abhängig von der Größe des Zeichens
         if hasattr(Qgis, "RenderUnit") and hasattr(Qgis.RenderUnit, "Points"):
-            label_settings.offsetUnits = Qgis.RenderUnit.RenderMapUnits
+            label_settings.offsetUnits = Qgis.RenderUnit.MapUnits
         size_property = QgsProperty.fromExpression("array(0,5)")
         label_settings.dataDefinedProperties().setProperty(QgsPalLayerSettings.Property.OffsetXY, size_property)
     except Exception as e:

@@ -1,7 +1,8 @@
-"""Gestaltung einer Linie, eines Punkts oder Texts: Farbe und Deckkraft, bei Linien Breite und Pfeilspitzen.
+"""Gestaltung einer Linie, eines Punkts oder Texts: Farbe und Deckkraft, bei Linien Breite, Linienart und Pfeilspitzen.
 
 Gespeichert als JSON im Feld ``gestaltung`` (wie bei den Gebieten, siehe ``zone_style``). Leer heißt:
-Darstellung nach Typ – Typfarbe, deckend, Pfeilspitze am Ende. So sehen auch ältere Pfeile aus.
+Darstellung nach Typ – Typfarbe, deckend, durchgezogen, Pfeilspitze am Ende. So sehen auch ältere Pfeile aus;
+fehlt in älteren Angaben die Linienart, ist die Linie durchgezogen.
 Der Radius-Kreis eines Punkts ist gestaltet wie ein Gebiet (``circle``); ohne eigene Angabe folgt er
 der Farbe des Punkts.
 """
@@ -11,7 +12,7 @@ from dataclasses import asdict, dataclass, replace
 
 from qgis.PyQt.QtGui import QColor
 
-from .zone_style import STYLE_FIELD, ZoneStyle, zone_style_from_dict
+from .zone_style import STROKE_STYLES, STYLE_FIELD, ZoneStyle, zone_style_from_dict
 
 ARROWS_NONE = "ohne"
 ARROWS_END = "ende"
@@ -58,6 +59,8 @@ class ObjectStyle:
     width: float = DEFAULT_LINE_WIDTH
     arrows: str = ARROWS_END
     arrow_size: float = 0.0
+    # Nur Pfeile: Linienart wie der Rand eines Gebiets (siehe ``zone_style.STROKE_STYLES``)
+    line_style: str = "solid"
     # Nur Punkte: eigene Gestaltung des Radius-Kreises; None = in der Farbe des Punkts
     circle: ZoneStyle | None = None
 
@@ -103,12 +106,14 @@ def parse_object_style(text) -> ObjectStyle | None:
     except (TypeError, ValueError):
         return None
     arrows = data.get("arrows")
+    line_style = data.get("line_style")
     return ObjectStyle(
         color=color.name(),
         opacity=opacity,
         width=width,
         arrows=arrows if arrows in ARROW_MODES else ARROWS_END,
         arrow_size=arrow_size,
+        line_style=line_style if line_style in STROKE_STYLES else "solid",
         circle=zone_style_from_dict(data.get("circle")),
     )
 

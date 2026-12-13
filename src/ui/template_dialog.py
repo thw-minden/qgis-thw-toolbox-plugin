@@ -3,8 +3,10 @@
 import os
 import re
 
-from qgis.core import QgsProject, QgsSettings
+from qgis.core import Qgis, QgsGeometry, QgsProject, QgsReferencedPointXY, QgsSettings
+from qgis.gui import QgsRubberBand
 from qgis.PyQt.QtCore import Qt, QTimer
+from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -37,6 +39,7 @@ from ..layout.print_template import (
     GITTER_NAMEN,
     KARTENTITEL_VORSCHLAEGE,
     MASSSTAB_VORSCHLAEGE,
+    PrintArea,
     PrintInfo,
     TemplateEntry,
     TemplateInfo,
@@ -46,17 +49,24 @@ from ..layout.print_template import (
     list_templates,
     load_print_template,
     ortsverband_names,
+    print_area,
     set_logo_confirmed,
     template_info,
     user_template_path,
 )
+from .print_area_tool import PrintAreaTool
 from .theme import muted_style
 
 _LAST_DIR_KEY = "THWToolbox/print/template_import_dir"
 # Zuletzt gewählter Maßstab: automatisch, die Empfehlung des Papierformats oder ein fester Wert
 _SCALE_KEY = "THWToolbox/print/massstab"
+# Beim Öffnen gewählt, solange keine andere Vorlage verlangt ist
+_DEFAULT_TEMPLATE = "THW_A4_QUER.qpt"
 _SCALE_AUTO = 0
 _SCALE_RECOMMENDED = -1
+# Rahmen des Druckausschnitts im Kartenfenster, solange der Dialog offen ist
+_FRAME_COLOR = QColor(220, 0, 0)
+_FRAME_FILL = QColor(220, 0, 0, 25)
 
 
 class TemplateDialog(QDialog):
@@ -87,6 +97,17 @@ class TemplateDialog(QDialog):
 
         info = PrintInfo.load()
         self._template_info = TemplateInfo()
+        self._canvas = iface.mapCanvas()
+        self._frame = QgsRubberBand(self._canvas, Qgis.GeometryType.Polygon)
+        self._frame.setStrokeColor(_FRAME_COLOR)
+        self._frame.setFillColor(_FRAME_FILL)
+        self._frame.setWidth(2)
+        # Auf der Karte gewählte Mitte des Ausschnitts (sonst die des Kartenfensters) und laufende Auswahl
+        self._center: QgsReferencedPointXY | None = None
+        self._pick_tool: PrintAreaTool | None = None
+        self._pick_scale: int | None = None
+        self._previous_tool = None
+        self._pick_message = None
         left = QVBoxLayout()
         left.addWidget(self._build_template_box(), 3)
         left.addWidget(self._build_legend_box(info), 2)
@@ -261,6 +282,14 @@ class TemplateDialog(QDialog):
         self._scale_hint.setWordWrap(True)
         self._scale_hint.setStyleSheet("color: gray;")
         vbox.addWidget(self._scale_hint)
+
+        self._pick_btn = QPushButton("Ausschnitt auf Karte anpassen")
+        self._pick_btn.setToolTip(
+            "Dialog ausblenden und den roten Rahmen mit der Maus verschieben.\n"
+            "Linksklick übernimmt, Rechtsklick bricht ab. Mausrad zoomt."
+        )
+        self._pick_btn.clicked.connect(self._start_pick)
+        vbox.addWidget(self._pick_btn)
         return box
 
     def _current_info(self) -> PrintInfo:
@@ -279,7 +308,7 @@ class TemplateDialog(QDialog):
         )
 
     def _populate(self, select_path: str | None = None) -> None:
-        """Vorlagen nach Gruppen auflisten; `select_path` bzw. die erste Vorlage wird ausgewählt."""
+        """Vorlagen nach Gruppen auflisten; gewählt wird `select_path`, sonst THW A4 quer bzw. die erste Vorlage."""
         self._tree.clear()
         groups: dict[str, QTreeWidgetItem] = {}
         selected = None
@@ -294,7 +323,8 @@ class TemplateDialog(QDialog):
             item = QTreeWidgetItem(group, [entry.name])
             item.setData(0, Qt.ItemDataRole.UserRole, entry)
             item.setToolTip(0, entry.path)
-            if selected is None or entry.path == select_path:
+            wanted = entry.path == select_path if select_path else os.path.basename(entry.path) == _DEFAULT_TEMPLATE
+            if selected is None or wanted:
                 selected = item
         self._tree.expandAll()
 
@@ -312,6 +342,7 @@ class TemplateDialog(QDialog):
     def _update_buttons(self) -> None:
         entry = self._current_entry()
         self._open_btn.setEnabled(entry is not None and self._selected_scale() is not None)
+        self._pick_btn.setEnabled(entry is not None and self._selected_scale() is not None)
         self._remove_btn.setEnabled(entry is not None and entry.is_own)
 
     def _on_template_changed(self) -> None:
@@ -332,7 +363,8 @@ class TemplateDialog(QDialog):
         combo = self._scale_combo
         combo.blockSignals(True)
         combo.clear()
-        combo.addItem("Automatisch", _SCALE_AUTO)
+        auto = print_area(self._template_info, self._canvas, None, self._center)
+        combo.addItem(f"Automatisch ({_format_scale(round(auto.scale))})" if auto else "Automatisch", _SCALE_AUTO)
         for scale in MASSSTAB_VORSCHLAEGE:
             label = _format_scale(scale)
             if scale == recommended:
@@ -366,19 +398,122 @@ class TemplateDialog(QDialog):
     def _on_scale_changed(self) -> None:
         info = self._template_info
         scale = self._selected_scale()
+        area = None
+        if scale is not None and self._current_entry():
+            area = print_area(info, self._canvas, scale or None, self._center)
+        where = "um die auf der Karte gewählte Mitte" if self._center else "zentriert auf die Mitte des Kartenfensters"
+        shows = ""
+        if area is not None and info.map_size_mm:
+            width, height = (_format_distance(mm * area.scale / 1000) for mm in info.map_size_mm)
+            shows = f"{_format_scale(round(area.scale))}, die Hauptkarte zeigt {width} × {height}"
         if scale is None:
             hint = "Maßstab als Zahl angeben, z. B. 1:12500."
         elif scale == _SCALE_AUTO and info.canvas_extent:
-            hint = "Übernimmt den Ausschnitt des Kartenfensters, aufgerundet auf einen gängigen Maßstab."
+            hint = "Übernimmt den Ausschnitt des Kartenfensters, aufgerundet auf einen gängigen Maßstab"
+            hint += f" ({where})" if self._center else ""
+            hint += f": {shows}." if shows else "."
         elif scale == _SCALE_AUTO:
-            hint = "Behält den Maßstab der Vorlage, zentriert auf die Mitte des Kartenfensters."
+            hint = f"Maßstab der Vorlage: {shows}" if shows else "Behält den Maßstab der Vorlage"
+            hint += f", {where}."
+        elif shows:
+            hint = f"{shows}, {where}."
         elif info.map_size_mm:
             width, height = (_format_distance(mm * scale / 1000) for mm in info.map_size_mm)
-            hint = f"Die Hauptkarte zeigt {width} × {height}, zentriert auf die Mitte des Kartenfensters."
+            hint = f"Die Hauptkarte zeigt {width} × {height}, {where}."
         else:
-            hint = "Zentriert auf die Mitte des Kartenfensters."
+            hint = f"{where[0].upper()}{where[1:]}."
+        if area is not None:
+            hint += " Im Kartenfenster rot umrandet."
         self._scale_hint.setText(hint)
+        self._show_frame(area)
         self._update_buttons()
+
+    def _show_frame(self, area: PrintArea | None) -> None:
+        """Druckausschnitt im Kartenfenster umranden; außerhalb von UTM leicht verzogen, wie er wirklich liegt."""
+        if self._frame is None:
+            return
+        self._frame.reset(Qgis.GeometryType.Polygon)
+        if area is None:
+            return
+        try:
+            self._frame.setToGeometry(QgsGeometry.fromRect(area.extent).densifyByCount(20), area.crs)
+        except Exception:  # QgsCsException: Ausschnitt nicht ins KBS des Kartenfensters umrechenbar
+            self._frame.reset(Qgis.GeometryType.Polygon)
+
+    def _start_pick(self) -> None:
+        """Dialog ausblenden, Rahmen mit der Maus verschieben lassen (siehe `PrintAreaTool`)."""
+        info, scale = self._template_info, self._selected_scale()
+        if scale is None or self._current_entry() is None:
+            return
+        area = print_area(info, self._canvas, scale or None, self._center)
+        if area is None:
+            QMessageBox.information(
+                self, "Ausschnitt anpassen", "Für diese Vorlage lässt sich der Ausschnitt nicht auf der Karte zeigen."
+            )
+            return
+        # „Automatisch“ hinge beim Toolbox-Gitter vom Zoom ab – der Rahmen behält beim Verschieben seine Größe
+        self._pick_scale = round(area.scale) if scale == _SCALE_AUTO and info.canvas_extent else None
+        fixed = self._pick_scale or scale or None
+        self._pick_tool = PrintAreaTool(
+            self._canvas, self._frame, lambda center: print_area(info, self._canvas, fixed, center)
+        )
+        self._pick_tool.accepted.connect(self._on_pick_accepted)
+        self._pick_tool.canceled.connect(self._end_pick)
+        self._previous_tool = self._canvas.mapTool()
+
+        self.hide()
+        self._canvas.setMapTool(self._pick_tool)
+        bar = iface.messageBar()
+        self._pick_message = bar.createMessage(
+            "Druckausschnitt", "Rahmen mit der Maus verschieben – Linksklick übernimmt, Rechtsklick bricht ab."
+        )
+        bar.pushItem(self._pick_message)
+
+    def _on_pick_accepted(self, center: QgsReferencedPointXY) -> None:
+        self._center = center
+        if self._pick_scale:
+            index = self._scale_combo.findData(self._pick_scale)
+            if index >= 0:
+                self._scale_combo.setCurrentIndex(index)
+            else:
+                self._scale_combo.setEditText(_format_scale(self._pick_scale))
+        self._end_pick()
+
+    def _end_pick(self) -> None:
+        """Auswahl beenden (übernommen oder abgebrochen): Werkzeug zurück, Dialog wieder zeigen."""
+        if self._pick_tool is None:
+            return
+        tool, self._pick_tool = self._pick_tool, None
+        if self._canvas.mapTool() is tool:
+            self._canvas.unsetMapTool(tool)
+        if self._canvas.mapTool() is None and self._previous_tool is not None:
+            self._canvas.setMapTool(self._previous_tool)
+        self._previous_tool = None
+        tool.deleteLater()
+        if self._pick_message is not None:
+            try:
+                iface.messageBar().popWidget(self._pick_message)
+            except RuntimeError:  # schon vom Nutzer geschlossen
+                pass
+            self._pick_message = None
+        if self._frame is None:  # Dialog inzwischen geschlossen (Plugin entladen)
+            return
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._on_template_changed()
+
+    def done(self, result: int) -> None:
+        """Rahmen im Kartenfenster beim Schließen entfernen, auf welchem Weg auch immer."""
+        if self._pick_tool is not None:
+            self._pick_tool.canceled.disconnect(self._end_pick)
+            frame, self._frame = self._frame, None
+            self._end_pick()
+            self._frame = frame
+        if self._frame is not None:
+            self._canvas.scene().removeItem(self._frame)
+            self._frame = None
+        super().done(result)
 
     def _add_own_templates(self) -> None:
         settings = QgsSettings()
@@ -454,7 +589,9 @@ class TemplateDialog(QDialog):
             self._save_legend_choice()
 
         try:
-            layout = load_print_template(entry.path, info, self._assets_dir, iface.mapCanvas(), scale or None)
+            layout = load_print_template(
+                entry.path, info, self._assets_dir, iface.mapCanvas(), scale or None, self._center
+            )
         except ValueError as e:
             QMessageBox.critical(self, "Fehler", str(e))
             return

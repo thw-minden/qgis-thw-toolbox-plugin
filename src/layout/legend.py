@@ -26,11 +26,13 @@ from qgis.core import (
     QgsLegendStyle,
     QgsMapLayer,
     QgsMapLayerLegendUtils,
+    QgsMarkerSymbol,
     QgsMarkerSymbolLayer,
     QgsPrintLayout,
     QgsProject,
+    QgsProperty,
+    QgsSymbolLayer,
     QgsSymbolLegendNode,
-    QgsUnitTypes,
     QgsVectorLayer,
 )
 from qgis.PyQt.QtCore import QPointF, Qt
@@ -155,6 +157,8 @@ def apply_legend(legend: QgsLayoutItemLegend) -> None:
         if _is_marker_layer(layer):
             _unify_markers(model, node, size_mm, legend.linkedMap())
             node.setCustomProperty("legend/title-label", MARKER_TITLE)
+        elif role not in _OBJECT_LEGEND_ROLES:
+            _limit_marker_size(model, node, size_mm)
         if not show_titles and (_is_marker_layer(layer) or layer.customProperty(ROLE_PROPERTY)):
             QgsLegendRenderer.setNodeLegendStyle(node, QgsLegendStyle.Style.Hidden)
 
@@ -347,6 +351,54 @@ def _unify_markers(model, node_layer, size_mm: float, map_item) -> None:
     model.refreshLayerLegend(node_layer)
 
 
+def _limit_marker_size(model, node_layer, size_mm: float) -> None:
+    """Punktsymbole anderer Layer in fester Größe, wenn ihre Größe vom Maßstab abhängt oder zu groß ist.
+
+    Etwa die THW-Dienststellen: Ihre Zeichen sind in Karteneinheiten bemessen (20–300 m je nach Zoom) und
+    stünden in der Legende bei 1 : 100 000 mehrere Zentimeter groß da. Kleine Symbole in mm bleiben, wie sie sind.
+    """
+    nodes = model.layerOriginalLegendNodes(node_layer)
+    changed = False
+    for index, node in enumerate(nodes):
+        symbol = node.symbol() if isinstance(node, QgsSymbolLegendNode) else None
+        if isinstance(symbol, QgsMarkerSymbol) and _scale_dependent_or_large(symbol, size_mm):
+            QgsMapLayerLegendUtils.setLegendNodeCustomSymbol(node_layer, index, _fixed_size_symbol(symbol, size_mm))
+            changed = True
+    if changed:
+        model.refreshLayerLegend(node_layer)
+
+
+def _marker_layers(symbol) -> list:
+    """Ebenen mit eigener Größe; z. B. Geometrie-Generatoren haben keine und bleiben unberührt."""
+    return [sl for sl in symbol.symbolLayers() if isinstance(sl, QgsMarkerSymbolLayer)]
+
+
+def _scale_dependent_or_large(symbol, size_mm: float) -> bool:
+    for symbol_layer in _marker_layers(symbol):
+        size_property = symbol_layer.dataDefinedProperties().property(QgsSymbolLayer.Property.Size)
+        if size_property.isActive():
+            return True
+        unit = symbol_layer.sizeUnit()
+        if unit in (Qgis.RenderUnit.MapUnits, Qgis.RenderUnit.MetersInMapUnits):
+            return True
+        if unit == Qgis.RenderUnit.Millimeters and symbol_layer.size() > size_mm:
+            return True
+    return False
+
+
+def _fixed_size_symbol(symbol, size_mm: float):
+    """Symbol mit `size_mm` für die größte Ebene, die anderen im selben Verhältnis; ohne Größe per Ausdruck."""
+    sym = symbol.clone()
+    sym.setDataDefinedSize(QgsProperty())
+    layers = _marker_layers(sym)
+    largest = max((sl.size() for sl in layers), default=0.0)
+    for symbol_layer in layers:
+        symbol_layer.setDataDefinedProperty(QgsSymbolLayer.Property.Size, QgsProperty())
+        symbol_layer.setSize(size_mm * (symbol_layer.size() / largest if largest > 0 else 1.0))
+        symbol_layer.setSizeUnit(Qgis.RenderUnit.Millimeters)
+    return sym
+
+
 def _planning_objects(model, node_layer, role: str) -> bool:
     """Punkte, Linien bzw. Gebiete: je Objekt mit verborgenem Namen ein Eintrag mit Name und passendem Symbol.
 
@@ -401,10 +453,10 @@ def _legend_symbol(symbol, size_mm: float):
             # Hintergrund im selben Verhältnis zum Zeichen wie auf der Karte
             scale = symbol_layer.size() / svg_size if svg_size > 0 else DEFAULT_SCALE
         symbol_layer.setSize(size_mm * scale)
-        symbol_layer.setSizeUnit(QgsUnitTypes.RenderUnit.RenderMillimeters)
+        symbol_layer.setSizeUnit(Qgis.RenderUnit.Millimeters)
         symbol_layer.setAngle(0)
         # Ursprungspunkt (z. B. Fußpunkt) würde das Zeichen aus dem Legendenfeld schieben
-        symbol_layer.setHorizontalAnchorPoint(QgsMarkerSymbolLayer.HorizontalAnchorPoint.HCenter)
-        symbol_layer.setVerticalAnchorPoint(QgsMarkerSymbolLayer.VerticalAnchorPoint.VCenter)
+        symbol_layer.setHorizontalAnchorPoint(Qgis.HorizontalAnchorPoint.Center)
+        symbol_layer.setVerticalAnchorPoint(Qgis.VerticalAnchorPoint.Center)
         symbol_layer.setOffset(QPointF())
     return sym

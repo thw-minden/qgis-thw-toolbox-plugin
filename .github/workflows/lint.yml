@@ -14,11 +14,17 @@ permissions:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    env:
+      # Auto-fix only for pull requests from branches of this repository.
+      # Pull requests from forks get a read-only token and are only checked.
+      AUTOFIX: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.head_ref || github.ref_name }}
+          # Same-repo PRs: check out the branch itself so fixes can be pushed.
+          # Everything else: default ref (merge commit for fork PRs).
+          ref: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.head_ref || '' }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -30,12 +36,21 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
 
-      - name: Run ruff fix
+      - name: Run ruff auto-fix
+        if: env.AUTOFIX == 'true'
         run: |
-          ruff check --fix
+          ruff check --fix --exit-zero
           ruff format
 
       - name: Commit fixes
+        if: env.AUTOFIX == 'true'
         uses: stefanzweifel/git-auto-commit-action@v5
         with:
           commit_message: "style: auto-fix ruff lint and format"
+
+      - name: Run ruff lint
+        run: ruff check --output-format=github
+
+      - name: Run ruff format check
+        if: ${{ !cancelled() }}
+        run: ruff format --check --diff
