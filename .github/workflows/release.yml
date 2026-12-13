@@ -1,0 +1,40 @@
+name: Build release
+
+# Runs the full release script after a merge to main and keeps the checked plugin ZIP as an
+# artifact. Uploading to plugins.qgis.org stays a manual step.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      # Merges without a version bump are skipped instead of failing
+      - name: Run release script
+        run: python scripts/release.py --skip-published
+
+      - name: Upload plugin ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-zip
+          path: dist/*.zip
+          if-no-files-found: ignore
